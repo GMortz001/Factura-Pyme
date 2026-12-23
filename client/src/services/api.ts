@@ -1,4 +1,6 @@
 import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import type {
   AccessRole,
   AvailableReportPeriodsResponse,
@@ -64,6 +66,18 @@ let currentSectionToken: string | null = null;
 let currentManagerToken: string | null = null;
 let onSectionRevokedListener: ((reason: string) => void) | null = null;
 let onManagerAuthExpiredListener: ((reason: string) => void) | null = null;
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(
+      ...bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length))
+    );
+  }
+  return btoa(binary);
+}
 
 export interface StoredSectionSession {
   role: DeviceRole;
@@ -773,19 +787,16 @@ export const api = {
       match?.[1] ?? `buona-pizza-arqueo-${params.period.toLowerCase()}.xls`;
     const blob = await response.blob();
     if (Capacitor.isNativePlatform()) {
-      const file = new File([blob], filename, {
-        type: blob.type || 'application/vnd.ms-excel',
+      const result = await Filesystem.writeFile({
+        path: filename,
+        data: arrayBufferToBase64(await blob.arrayBuffer()),
+        directory: Directory.Cache,
       });
-      if (
-        typeof navigator.share !== 'function' ||
-        typeof navigator.canShare !== 'function' ||
-        !navigator.canShare({ files: [file] })
-      ) {
-        throw new Error(
-          'Este WebView no permite guardar el Excel. Actualiza la app o abre el reporte desde un navegador compatible.'
-        );
-      }
-      await navigator.share({ files: [file], title: filename });
+      await Share.share({
+        title: filename,
+        url: result.uri,
+        dialogTitle: 'Guardar o enviar Excel',
+      });
       return filename;
     }
 
