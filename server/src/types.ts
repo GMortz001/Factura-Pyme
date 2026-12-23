@@ -41,8 +41,6 @@ export type ManagementRole = (typeof MANAGEMENT_ROLES)[number];
 
 export type SessionLogStatus = 'active' | 'closed';
 
-export type DriveSyncStatus = 'SUCCESS' | 'FAILED' | 'SKIPPED_UNCONFIGURED';
-
 export interface AdminUserRow {
   id: number;
   email: string;
@@ -85,18 +83,6 @@ export interface SessionLogRow {
   device_info: string;
   session_token_hash: string;
   status: SessionLogStatus;
-}
-
-export interface DriveSyncLogRow {
-  id: number;
-  period: 'DAY' | 'WEEK' | 'MONTH';
-  filename: string;
-  drive_file_id: string | null;
-  drive_web_view_link: string | null;
-  triggered_by: string;
-  status: DriveSyncStatus;
-  error_message: string | null;
-  created_at: string;
 }
 
 export interface AuthenticatedManager {
@@ -284,6 +270,7 @@ export interface WorkerPayoutRow {
   worker_name: string;
   role_label: string | null;
   amount_cop: number;
+  base_amount_cop?: number;
   source_method: ExpenseSourceMethod;
   payment_channel: string | null;
   entry_time: string | null;

@@ -12,10 +12,6 @@ import {
   getDailySalesReport,
 } from '../services/paymentService';
 import {
-  getDriveSyncStatus,
-  uploadReportExcelToDrive,
-} from '../services/googleDriveService';
-import {
   generateArqueoExcelExport,
   listAvailableReportPeriods,
 } from '../services/reportExportService';
@@ -237,53 +233,6 @@ export function createReportRouter(customDb?: DatabaseInput): Router {
     const db = resolvePosDb(customDb);
     const backup = await runCloudOrLocalBackup(db);
     res.status(201).json({ backup });
-  });
-
-  router.get('/drive/status', async (_req, res) => {
-    const db = resolvePosDb(customDb);
-    res.status(200).json(await getDriveSyncStatus(db));
-  });
-
-  router.post('/drive/upload', async (req, res) => {
-    const db = resolvePosDb(customDb);
-    const body = (req.body ?? {}) as {
-      period?: unknown;
-      date?: unknown;
-      shiftId?: unknown;
-      month?: unknown;
-      startDate?: unknown;
-      endDate?: unknown;
-      triggered_by?: unknown;
-    };
-
-    const periodParam = typeof body.period === 'string' ? body.period : 'DAY';
-    const dateParam = typeof body.date === 'string' ? body.date : undefined;
-    const monthParam = typeof body.month === 'string' ? body.month : undefined;
-    const startDateParam =
-      typeof body.startDate === 'string' ? body.startDate : undefined;
-    const endDateParam =
-      typeof body.endDate === 'string' ? body.endDate : undefined;
-    const triggeredByParam =
-      typeof body.triggered_by === 'string' ? body.triggered_by : undefined;
-
-    let shiftIdParam: number | undefined;
-    if (typeof body.shiftId === 'number' && Number.isSafeInteger(body.shiftId) && body.shiftId > 0) {
-      shiftIdParam = body.shiftId;
-    } else if (typeof body.shiftId === 'string' && /^\d+$/.test(body.shiftId.trim())) {
-      shiftIdParam = Number(body.shiftId.trim());
-    }
-
-    const result = await uploadReportExcelToDrive(db, {
-      period: periodParam,
-      ...(dateParam ? { date: dateParam } : {}),
-      ...(shiftIdParam !== undefined ? { shiftId: shiftIdParam } : {}),
-      ...(monthParam ? { month: monthParam } : {}),
-      ...(startDateParam ? { startDate: startDateParam } : {}),
-      ...(endDateParam ? { endDate: endDateParam } : {}),
-      ...(triggeredByParam ? { triggeredBy: triggeredByParam } : {}),
-    });
-
-    res.status(200).json(result);
   });
 
   return router;

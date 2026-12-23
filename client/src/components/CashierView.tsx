@@ -6,6 +6,7 @@ import type {
   PaySessionResponse,
   PrepStatus,
   SessionDetailResponse,
+  WorkerPayoutRecord,
 } from '../types';
 import {
   formatColombiaTime,
@@ -28,6 +29,7 @@ import {
 import { MenuAvailabilityPanel } from './MenuAvailabilityPanel';
 import { PaymentPanel } from './PaymentPanel';
 import { SplitBillModal } from './SplitBillModal';
+import { TipDistributionModal } from './TipDistributionModal';
 import { TransferTableModal } from './TransferTableModal';
 
 interface CashierViewProps {
@@ -61,6 +63,14 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
   } | null>(null);
   const [showSplitBillModal, setShowSplitBillModal] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<PaySessionResponse | null>(null);
+  const [tipDistribution, setTipDistribution] = useState<{
+    shiftId: number;
+    businessDate: string;
+    totalTipsCop: number;
+    existingPayouts: WorkerPayoutRecord[];
+  } | null>(null);
+  const [loadingTipDistribution, setLoadingTipDistribution] = useState(false);
+  const [tipNotice, setTipNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -127,15 +137,25 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
       });
 
     const poll = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
       void loadOpenTables();
     }, 4500);
     const clock = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
       setNowMs(Date.now());
     }, 1000);
+    const handleVisibility = (): void => {
+      if (document.visibilityState === 'visible') {
+        setNowMs(Date.now());
+        void loadOpenTables();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       active = false;
       clearInterval(poll);
       clearInterval(clock);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [loadOpenTables, onConnectionChange]);
 
@@ -190,6 +210,52 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
     void loadOpenTables();
   }
 
+  async function handleOpenTipDistribution(): Promise<void> {
+    if (loadingTipDistribution) return;
+    setLoadingTipDistribution(true);
+    setErrorMsg(null);
+    setTipNotice(null);
+    try {
+      const currentReport = await api.getDailyReport();
+      const shift = currentReport.active_shift ?? currentReport.shift;
+      if (!shift) {
+        setTipNotice('No hay una jornada disponible para repartir propinas.');
+        return;
+      }
+
+      const report =
+        currentReport.shift?.id === shift.id
+          ? currentReport
+          : await api.getDailyReport({ shiftId: shift.id });
+      if (report.tip_distribution) {
+        setTipNotice('Las propinas de esta jornada ya fueron repartidas.');
+        return;
+      }
+
+      const totalTipsCop = report.total_service_tips_cop ?? 0;
+      if (totalTipsCop <= 0) {
+        setTipNotice('Esta jornada todavía no tiene propinas para repartir.');
+        return;
+      }
+
+      const payouts = await api.getWorkerPayouts({ shiftId: shift.id });
+      setTipDistribution({
+        shiftId: shift.id,
+        businessDate: shift.business_date,
+        totalTipsCop,
+        existingPayouts: payouts.payouts,
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No se pudieron cargar las propinas de la jornada.'
+      );
+    } finally {
+      setLoadingTipDistribution(false);
+    }
+  }
+
   const selectedOpenTable = sessionDetail
     ? openTables.find((t) => t.session_id === sessionDetail.session.id)
     : undefined;
@@ -216,7 +282,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
             }`}
           >
             <IconReceipt width={16} height={16} />
-            <span>Cuentas abiertas ({openTables.length})</span>
+            <span>Pagos ({openTables.length})</span>
           </button>
 
           <button
@@ -260,16 +326,34 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
         </div>
 
         {activeTab === 'CHECKOUT' && (
-          <button
-            type="button"
-            onClick={() => void loadOpenTables()}
-            className="pos-card inline-flex min-h-12 items-center gap-1.5 rounded-xl px-4 text-sm font-semibold text-[#111827] hover:bg-[#F3F4F6]"
-          >
-            <IconRefresh width={15} height={15} />
-            <span>Actualizar</span>
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={loadingTipDistribution}
+              onClick={() => void handleOpenTipDistribution()}
+              className="inline-flex min-h-12 items-center gap-1.5 rounded-xl border border-[#1B7A56]/30 bg-[#ECF8F2] px-4 text-sm font-semibold text-[#1B7A56] hover:bg-[#DCF3E7] disabled:opacity-50"
+            >
+              <span>
+                {loadingTipDistribution ? 'Cargando...' : 'Repartir propinas'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadOpenTables()}
+              className="pos-card inline-flex min-h-12 items-center gap-1.5 rounded-xl px-4 text-sm font-semibold text-[#111827] hover:bg-[#F3F4F6]"
+            >
+              <IconRefresh width={15} height={15} />
+              <span>Actualizar</span>
+            </button>
+          </div>
         )}
       </div>
+
+      {tipNotice && (
+        <div className="rounded-xl border border-[#1B7A56]/25 bg-[#ECF8F2] p-3.5 text-sm font-semibold text-[#1B7A56]">
+          {tipNotice}
+        </div>
+      )}
 
       {errorMsg && (
         <div className="rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] p-3.5 text-sm font-semibold text-[#B91C1C]">
@@ -612,6 +696,21 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
             }
           }}
           onClose={() => setShowSplitBillModal(false)}
+        />
+      )}
+      {tipDistribution && (
+        <TipDistributionModal
+          shiftId={tipDistribution.shiftId}
+          businessDate={tipDistribution.businessDate}
+          totalTipsCop={tipDistribution.totalTipsCop}
+          existingPayouts={tipDistribution.existingPayouts}
+          onDistributed={(result) => {
+            setTipNotice(
+              `Propinas repartidas: ${formatCop(result.distribution.share_per_worker_cop)} por persona entre ${result.distribution.workers_count} trabajador(es).`
+            );
+            setTipDistribution(null);
+          }}
+          onClose={() => setTipDistribution(null)}
         />
       )}
     </section>

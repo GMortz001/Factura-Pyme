@@ -17,10 +17,8 @@ import {
   IconCheck,
   IconChevronLeft,
   IconPlus,
-  IconReceipt,
   IconSwitch,
 } from './Icons';
-import { InvoicePreviewModal } from './InvoicePreviewModal';
 import { TransferTableModal } from './TransferTableModal';
 
 interface TableOrderPanelProps {
@@ -72,7 +70,6 @@ export function TableOrderPanel({
   const [sessionDetail, setSessionDetail] = useState<SessionDetailResponse | null>(null);
   const [showAddProducts, setShowAddProducts] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
-  const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -98,12 +95,21 @@ export function TableOrderPanel({
       .catch(() => undefined);
 
     const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
       void loadAccountDetail(activeSessionId);
     }, 3500);
+
+    const handleVisibility = (): void => {
+      if (document.visibilityState === 'visible') {
+        void loadAccountDetail(activeSessionId);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       active = false;
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [table.session_id, loadAccountDetail]);
 
@@ -185,17 +191,6 @@ export function TableOrderPanel({
               <IconPlus width={18} height={18} />
               <span>Agregar productos</span>
             </button>
-
-            {sessionDetail && (
-              <button
-                type="button"
-                onClick={() => setShowInvoiceModal(true)}
-                className="inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-xl border border-[#E5E7EB] bg-[#F3F4F6] px-4 text-sm font-semibold text-[#111827] transition hover:border-[#111827]/40 hover:bg-white sm:w-auto"
-              >
-                <IconReceipt width={16} height={16} />
-                <span>Ver factura</span>
-              </button>
-            )}
 
             {sessionDetail && (
               <button
@@ -382,18 +377,6 @@ export function TableOrderPanel({
         />
       )}
 
-      {showInvoiceModal && sessionDetail && (
-        <InvoicePreviewModal
-          sessionId={sessionDetail.session.id}
-          ticketNumber={sessionDetail.session.ticket_number}
-          tableLabel={tableLabel}
-          openedAt={sessionDetail.session.opened_at}
-          items={sessionDetail.items}
-          payments={sessionDetail.payments}
-          initialServiceTipCop={sessionDetail.session.service_tip_cop ?? 0}
-          onClose={() => setShowInvoiceModal(false)}
-        />
-      )}
     </div>
   );
 }

@@ -482,10 +482,24 @@ export function WorkerPayoutsPanel({
               {data?.shift ? ` · ${data.shift.business_date}` : ''}
             </h3>
             <p className="text-xs font-medium text-[#6B7280]">
-              Total:{' '}
+              Total pagado:{' '}
               <strong className="text-[#111827] tabular-nums">
                 {formatCop(data?.total_payouts_cop ?? 0)}
               </strong>
+              {(data?.total_tip_payouts_cop ?? 0) > 0 && (
+                <>
+                  {' '}
+                  (Base:{' '}
+                  <strong className="text-[#111827] tabular-nums">
+                    {formatCop(data?.total_base_payouts_cop ?? 0)}
+                  </strong>
+                  {' + '}Propinas:{' '}
+                  <strong className="text-[#1B7A56] tabular-nums">
+                    {formatCop(data?.total_tip_payouts_cop ?? 0)}
+                  </strong>
+                  )
+                </>
+              )}
               {' · '}De efectivo en caja:{' '}
               <strong className="text-[#B91C1C] tabular-nums">
                 {formatCop(data?.cash_payouts_cop ?? 0)}
@@ -545,7 +559,13 @@ export function WorkerPayoutsPanel({
                       </span>
                       {(payout.tip_amount_cop ?? 0) > 0 && (
                         <span className="rounded-md bg-[#ECF8F2] px-2 py-0.5 text-[11px] font-bold text-[#1B7A56] tabular-nums">
-                          Incluye propina: +{formatCop(payout.tip_amount_cop ?? 0)}
+                          Base{' '}
+                          {formatCop(
+                            payout.base_amount_cop ??
+                              Math.max(0, payout.amount_cop - (payout.tip_amount_cop ?? 0))
+                          )}{' '}
+                          + Propina {formatCop(payout.tip_amount_cop ?? 0)} = Total{' '}
+                          {formatCop(payout.amount_cop)}
                         </span>
                       )}
                     </div>

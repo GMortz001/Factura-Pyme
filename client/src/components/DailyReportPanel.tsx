@@ -3,7 +3,6 @@ import { api } from '../services/api';
 import type {
   AvailableReportPeriodsResponse,
   DailyReportResponse,
-  DriveStatusResponse,
   ExportPeriod,
   InheritedBaseInfo,
   PaymentMethodSummary,
@@ -20,7 +19,6 @@ import {
   IconAlert,
   IconCheck,
   IconClock,
-  IconCloudUpload,
   IconDatabase,
   IconLock,
   IconMinus,
@@ -83,11 +81,6 @@ export function DailyReportPanel() {
   const [savingBase, setSavingBase] = useState(false);
 
   const [exportingPeriod, setExportingPeriod] = useState<ExportPeriod | null>(null);
-  const [uploadingDrivePeriod, setUploadingDrivePeriod] =
-    useState<ExportPeriod | null>(null);
-  const [driveStatus, setDriveStatus] = useState<DriveStatusResponse | null>(null);
-  const [driveNotice, setDriveNotice] = useState<string | null>(null);
-  const [driveWarning, setDriveWarning] = useState<string | null>(null);
   const [reportPeriods, setReportPeriods] =
     useState<AvailableReportPeriodsResponse | null>(null);
   const [userSelectedWeekKey, setUserSelectedWeekKey] = useState<string | null>(null);
@@ -106,17 +99,15 @@ export function DailyReportPanel() {
           query.date = opts.date;
         }
 
-        const [reportData, shiftsData, periodsData, driveData] = await Promise.all([
+        const [reportData, shiftsData, periodsData] = await Promise.all([
           api.getDailyReport(query),
           api.getShifts(),
           api
             .getReportPeriods()
             .catch((): AvailableReportPeriodsResponse => ({ months: [], weeks: [] })),
-          api.getDriveStatus().catch(() => null),
         ]);
 
         setReport(reportData);
-        setDriveStatus(driveData);
         setShifts(
           Array.isArray(shiftsData?.shifts)
             ? shiftsData.shifts.filter((sh): sh is ShiftSummary => Boolean(sh))
@@ -151,12 +142,10 @@ export function DailyReportPanel() {
       api
         .getReportPeriods()
         .catch((): AvailableReportPeriodsResponse => ({ months: [], weeks: [] })),
-      api.getDriveStatus().catch(() => null),
     ])
-      .then(([reportData, shiftsData, periodsData, driveData]) => {
+      .then(([reportData, shiftsData, periodsData]) => {
         if (!active) return;
         setReport(reportData);
-        setDriveStatus(driveData);
         setShifts(
           Array.isArray(shiftsData?.shifts)
             ? shiftsData.shifts.filter((sh): sh is ShiftSummary => Boolean(sh))
@@ -191,14 +180,11 @@ export function DailyReportPanel() {
     closingBaseBillsCop: number;
     closingBaseCoinsCop: number;
     notes?: string;
-    sendToDrive?: boolean;
   }): Promise<void> {
     if (shiftBusy) return;
     setShiftBusy(true);
     setErrorMsg(null);
     setStatusNotice(null);
-    setDriveNotice(null);
-    setDriveWarning(null);
     try {
       const { shift } = await api.closeShift({
         countedCashCop: payload.countedCashCop,
@@ -207,30 +193,9 @@ export function DailyReportPanel() {
         notes: payload.notes,
       });
       setShowCloseForm(false);
-      let closeSummary = `Jornada ${shift.business_date} cerrada. Base dejada para siguiente turno: ${formatCop(shift.closing_base_cop)}.`;
-
-      if (payload.sendToDrive) {
-        try {
-          const driveRes = await api.uploadArqueoToDrive({
-            period: 'DAY',
-            shiftId: shift.id,
-            triggeredBy: 'Caja (cierre de jornada)',
-          });
-          if (driveRes.uploaded) {
-            closeSummary += ` Excel enviado a Google Drive (${driveRes.filename}).`;
-          } else {
-            setDriveWarning(driveRes.message);
-          }
-        } catch (driveErr) {
-          setDriveWarning(
-            driveErr instanceof Error
-              ? `Jornada cerrada, pero falló el envío a Drive: ${driveErr.message}`
-              : 'Jornada cerrada, pero no se pudo enviar el Excel a Drive.'
-          );
-        }
-      }
-
-      setStatusNotice(closeSummary);
+      setStatusNotice(
+        `Jornada ${shift.business_date} cerrada. Base dejada para siguiente turno: ${formatCop(shift.closing_base_cop)}.`
+      );
       await loadData({ shiftId: shift.id });
     } catch (err) {
       setErrorMsg(
@@ -457,46 +422,6 @@ export function DailyReportPanel() {
       );
     } finally {
       setExportingPeriod(null);
-    }
-  }
-
-  async function handleUploadExcelToDrive(period: ExportPeriod): Promise<void> {
-    if (uploadingDrivePeriod) return;
-    setUploadingDrivePeriod(period);
-    setErrorMsg(null);
-    setDriveNotice(null);
-    setDriveWarning(null);
-    try {
-      const res = await api.uploadArqueoToDrive({
-        period,
-        date: selectedDate || undefined,
-        shiftId: period === 'DAY' ? selectedShiftId ?? undefined : undefined,
-        ...(period === 'MONTH' && effectiveSelectedMonth
-          ? { month: effectiveSelectedMonth }
-          : {}),
-        ...(period === 'WEEK' && effectiveSelectedWeek
-          ? {
-              startDate: effectiveSelectedWeek.start_date,
-              endDate: effectiveSelectedWeek.end_date,
-            }
-          : {}),
-        triggeredBy: 'Caja',
-      });
-
-      if (!res.configured || !res.uploaded) {
-        setDriveWarning(res.message);
-      } else {
-        setDriveNotice(res.message);
-      }
-
-      const freshDrive = await api.getDriveStatus().catch(() => null);
-      if (freshDrive) setDriveStatus(freshDrive);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'No se pudo enviar el Excel a Google Drive.'
-      );
-    } finally {
-      setUploadingDrivePeriod(null);
     }
   }
 
@@ -748,7 +673,6 @@ export function DailyReportPanel() {
             tipDistribution={
               selectedShiftId === activeShift.id ? (report?.tip_distribution ?? null) : null
             }
-            driveConfigured={Boolean(driveStatus?.configured)}
             onOpenTipDistribution={() => void handleOpenTipDistribution(activeShift.id)}
             busy={shiftBusy}
             onCancel={() => setShowCloseForm(false)}
@@ -1115,62 +1039,15 @@ export function DailyReportPanel() {
 
             {/* Exportación Excel con selectores explícitos de Turno/Día, Semana y Mes */}
             <div className="space-y-3 border-t border-[#E5E7EB] pt-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#6B7280]">
-                    Exportación Excel con Fórmulas y Auditoría
-                  </p>
-                  <p className="text-xs font-medium text-[#6B7280]">
-                    Día exporta la jornada seleccionada; elige explícitamente la Semana o el
-                    Mes (`YYYY-MM`) registrado en base de datos para exportar su consolidado.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold ${
-                      driveStatus?.configured
-                        ? 'bg-[#ECF8F2] text-[#1E7E5A]'
-                        : 'border border-[#D97706]/35 bg-[#FEF6E7] text-[#B45309]'
-                    }`}
-                  >
-                    <IconCloudUpload width={13} height={13} />
-                    <span>
-                      {driveStatus?.configured
-                        ? 'Google Drive listo'
-                        : 'Drive no configurado'}
-                    </span>
-                  </span>
-
-                  <button
-                    type="button"
-                    disabled={uploadingDrivePeriod !== null}
-                    onClick={() => void handleUploadExcelToDrive('DAY')}
-                    className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-[#111827] px-4 text-xs font-bold text-white transition hover:bg-[#1F2937] disabled:opacity-50"
-                  >
-                    <IconCloudUpload width={15} height={15} />
-                    <span>
-                      {uploadingDrivePeriod === 'DAY'
-                        ? 'Enviando a Drive...'
-                        : 'Enviar Excel a Drive'}
-                    </span>
-                  </button>
-                </div>
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-[#6B7280]">
+                  Exportación Excel con Fórmulas y Auditoría
+                </p>
+                <p className="text-xs font-medium text-[#6B7280]">
+                  Día exporta la jornada seleccionada; elige explícitamente la Semana o el
+                  Mes (`YYYY-MM`) registrado en base de datos para descargar su consolidado local.
+                </p>
               </div>
-
-              {driveNotice && (
-                <div className="inline-flex items-center gap-2 rounded-xl border border-[#1E7E5A]/30 bg-[#ECF8F2] px-3.5 py-2 text-xs font-semibold text-[#1E7E5A]">
-                  <IconCheck width={14} height={14} />
-                  <span>{driveNotice}</span>
-                </div>
-              )}
-
-              {driveWarning && (
-                <div className="flex items-start gap-2 rounded-xl border border-[#D97706]/35 bg-[#FEF6E7] px-3.5 py-2.5 text-xs font-semibold text-[#B45309]">
-                  <IconAlert width={15} height={15} className="mt-0.5 shrink-0" />
-                  <span>{driveWarning}</span>
-                </div>
-              )}
 
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
                 {/* Exportar Día / Turno */}

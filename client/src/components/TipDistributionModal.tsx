@@ -75,8 +75,15 @@ export function TipDistributionModal({
   const workersCount = selectedWorkers.length;
   const sharePerWorkerCop =
     workersCount > 0 ? Math.floor(totalTipsCop / workersCount) : 0;
-  const distributedTotalCop = sharePerWorkerCop * workersCount;
-  const remainderCop = Math.max(0, totalTipsCop - distributedTotalCop);
+  const remainderCop =
+    workersCount > 0 ? Math.max(0, totalTipsCop - sharePerWorkerCop * workersCount) : 0;
+  const selectedShareByLocalId = useMemo(() => {
+    const map = new Map<string, number>();
+    selectedWorkers.forEach((w, idx) => {
+      map.set(w.localId, sharePerWorkerCop + (idx < remainderCop ? 1 : 0));
+    });
+    return map;
+  }, [selectedWorkers, sharePerWorkerCop, remainderCop]);
 
   function handleAddWorker(): void {
     const clean = newName.trim();
@@ -204,9 +211,9 @@ export function TipDistributionModal({
           </div>
 
           {remainderCop > 0 && (
-            <p className="rounded-xl border border-[#D97706]/35 bg-[#FEF6E7] px-3 py-2 text-xs font-semibold text-[#B45309] tabular-nums">
-              Cálculo exacto con Math.floor: sobran {formatCop(remainderCop)} por redondeo
-              (quedan en caja sin repartir).
+            <p className="rounded-xl border border-[#1B7A56]/35 bg-[#ECF8F2] px-3 py-2 text-xs font-semibold text-[#1B7A56] tabular-nums">
+              Reparto al 100% sin perder pesos: residuo de {formatCop(remainderCop)} asignado
+              (+$1 COP a los primeros {remainderCop} trabajador(es)).
             </p>
           )}
 
@@ -271,7 +278,7 @@ export function TipDistributionModal({
                     <div className="flex items-center gap-2">
                       {w.selected && sharePerWorkerCop > 0 && (
                         <span className="text-xs font-extrabold text-[#1B7A56] tabular-nums">
-                          +{formatCop(sharePerWorkerCop)}
+                          +{formatCop(selectedShareByLocalId.get(w.localId) ?? sharePerWorkerCop)}
                         </span>
                       )}
                       {!w.payoutId && (

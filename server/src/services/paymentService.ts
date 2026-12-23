@@ -588,6 +588,8 @@ export interface DailyReportDto {
   total_expenses_cop: number;
   cash_expenses_cop: number;
   total_worker_payouts_cop: number;
+  total_worker_base_payouts_cop: number;
+  total_worker_tip_payouts_cop: number;
   cash_worker_payouts_cop: number;
   net_cash_sales_cop: number;
   expected_cash_in_drawer_cop: number;
@@ -666,7 +668,11 @@ export async function getDailySalesReport(
   let sessionsRow: { attended_count: number; total_tips_cop: number } | undefined;
   let expensesRow: { total_expenses_cop: number; cash_expenses_cop: number } | undefined;
   let workerPayoutsRow:
-    | { total_worker_payouts_cop: number; cash_worker_payouts_cop: number }
+    | {
+        total_worker_payouts_cop: number;
+        total_worker_tip_payouts_cop: number;
+        cash_worker_payouts_cop: number;
+      }
     | undefined;
   let openingBillsCop = 0;
   let openingCoinsCop = 0;
@@ -704,10 +710,12 @@ export async function getDailySalesReport(
 
     workerPayoutsRow = await db.get<{
       total_worker_payouts_cop: number;
+      total_worker_tip_payouts_cop: number;
       cash_worker_payouts_cop: number;
     }>(
       `SELECT
          COALESCE(SUM(amount_cop), 0) AS total_worker_payouts_cop,
+         COALESCE(SUM(COALESCE(tip_amount_cop, 0)), 0) AS total_worker_tip_payouts_cop,
          COALESCE(SUM(CASE WHEN source_method = 'EFECTIVO' THEN amount_cop ELSE 0 END), 0) AS cash_worker_payouts_cop
        FROM worker_payouts
        WHERE shift_id = ?`,
@@ -776,10 +784,12 @@ export async function getDailySalesReport(
 
     workerPayoutsRow = await db.get<{
       total_worker_payouts_cop: number;
+      total_worker_tip_payouts_cop: number;
       cash_worker_payouts_cop: number;
     }>(
       `SELECT
          COALESCE(SUM(wp.amount_cop), 0) AS total_worker_payouts_cop,
+         COALESCE(SUM(COALESCE(wp.tip_amount_cop, 0)), 0) AS total_worker_tip_payouts_cop,
          COALESCE(SUM(CASE WHEN wp.source_method = 'EFECTIVO' THEN wp.amount_cop ELSE 0 END), 0) AS cash_worker_payouts_cop
        FROM worker_payouts wp
        LEFT JOIN cashier_shifts cs ON cs.id = wp.shift_id
@@ -881,6 +891,11 @@ export async function getDailySalesReport(
   const totalExpensesCop = expensesRow?.total_expenses_cop ?? 0;
   const cashExpensesCop = expensesRow?.cash_expenses_cop ?? 0;
   const totalWorkerPayoutsCop = workerPayoutsRow?.total_worker_payouts_cop ?? 0;
+  const totalWorkerTipPayoutsCop = workerPayoutsRow?.total_worker_tip_payouts_cop ?? 0;
+  const totalWorkerBasePayoutsCop = Math.max(
+    0,
+    totalWorkerPayoutsCop - totalWorkerTipPayoutsCop
+  );
   const cashWorkerPayoutsCop = workerPayoutsRow?.cash_worker_payouts_cop ?? 0;
   const netCashSalesCop = byMethod.EFECTIVO - cashExpensesCop - cashWorkerPayoutsCop;
   const expectedCashInDrawerCop =
@@ -916,6 +931,8 @@ export async function getDailySalesReport(
     total_expenses_cop: totalExpensesCop,
     cash_expenses_cop: cashExpensesCop,
     total_worker_payouts_cop: totalWorkerPayoutsCop,
+    total_worker_base_payouts_cop: totalWorkerBasePayoutsCop,
+    total_worker_tip_payouts_cop: totalWorkerTipPayoutsCop,
     cash_worker_payouts_cop: cashWorkerPayoutsCop,
     net_cash_sales_cop: netCashSalesCop,
     expected_cash_in_drawer_cop: expectedCashInDrawerCop,

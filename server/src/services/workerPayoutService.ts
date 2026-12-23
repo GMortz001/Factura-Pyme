@@ -29,6 +29,8 @@ export interface CreateWorkerPayoutInput {
 export interface WorkerPayoutsListDto {
   shift: CashierShiftRow | null;
   total_payouts_cop: number;
+  total_base_payouts_cop: number;
+  total_tip_payouts_cop: number;
   cash_payouts_cop: number;
   payouts: WorkerPayoutRow[];
 }
@@ -71,6 +73,7 @@ const PAYOUT_COLUMNS_SQL = `
   worker_name,
   role_label,
   amount_cop,
+  (amount_cop - COALESCE(tip_amount_cop, 0)) AS base_amount_cop,
   source_method,
   payment_channel,
   entry_time,
@@ -276,6 +279,63 @@ export async function createWorkerPayout(
   return db.transaction(async (tx): Promise<WorkerPayoutRow> => {
     const nowIso = new Date().toISOString();
     const activeShift = await getOrOpenActiveShift(tx, nowIso);
+    const effectiveChannel = sourceMethod === 'EFECTIVO' ? null : paymentChannel;
+
+    // Si las propinas del turno ya se repartieron antes de registrar el pago base del trabajador,
+    // consolidamos pago_base + propina_asignada en el mismo registro del turno (mismo medio de pago).
+    const existingTipOnlyRow = await tx.get<WorkerPayoutRow>(
+      `SELECT ${PAYOUT_COLUMNS_SQL}
+       FROM worker_payouts
+       WHERE shift_id = ?
+         AND LOWER(worker_name) = LOWER(?)
+         AND source_method = ?
+         AND tip_distribution_id IS NOT NULL
+         AND (amount_cop - COALESCE(tip_amount_cop, 0)) = 0
+       ORDER BY id ASC`,
+      [activeShift.id, cleanName, sourceMethod]
+    );
+
+    if (existingTipOnlyRow) {
+      const tipAssignedCop = existingTipOnlyRow.tip_amount_cop ?? 0;
+      const combinedTotalCop = finalAmountCop + tipAssignedCop;
+      const combinedNotes = notes
+        ? appendTipNote(notes, tipAssignedCop)
+        : existingTipOnlyRow.notes;
+
+      const updated = await tx.get<WorkerPayoutRow>(
+        `UPDATE worker_payouts
+         SET role_label = COALESCE(?, role_label),
+             amount_cop = ?,
+             payment_channel = COALESCE(?, payment_channel),
+             entry_time = ?,
+             exit_time = ?,
+             worked_hours = ?,
+             hourly_rate_cop = ?,
+             notes = ?
+         WHERE id = ?
+         RETURNING ${PAYOUT_COLUMNS_SQL}`,
+        [
+          roleLabel,
+          combinedTotalCop,
+          effectiveChannel,
+          entryTime,
+          exitTime,
+          workedHours,
+          hourlyRateCop,
+          combinedNotes,
+          existingTipOnlyRow.id,
+        ]
+      );
+
+      if (!updated) {
+        throw new AppError(
+          500,
+          'WORKER_PAYOUT_CREATE_FAILED',
+          'No se pudo consolidar el pago base con la propina del trabajador.'
+        );
+      }
+      return updated;
+    }
 
     const created = await tx.get<WorkerPayoutRow>(
       `INSERT INTO worker_payouts (
@@ -299,7 +359,7 @@ export async function createWorkerPayout(
         roleLabel,
         finalAmountCop,
         sourceMethod,
-        sourceMethod === 'EFECTIVO' ? null : paymentChannel,
+        effectiveChannel,
         entryTime,
         exitTime,
         workedHours,
@@ -348,6 +408,7 @@ export async function listWorkerPayouts(
     const { targetDate, startUtcIso, endUtcIso } = resolveBogotaDayBounds(options?.date);
     payouts = await db.all<WorkerPayoutRow>(
       `SELECT wp.id, wp.shift_id, wp.worker_name, wp.role_label, wp.amount_cop,
+              (wp.amount_cop - COALESCE(wp.tip_amount_cop, 0)) AS base_amount_cop,
               wp.source_method, wp.payment_channel, wp.entry_time, wp.exit_time,
               wp.worked_hours, wp.hourly_rate_cop, wp.notes,
               COALESCE(wp.tip_amount_cop, 0) AS tip_amount_cop,
@@ -362,6 +423,8 @@ export async function listWorkerPayouts(
   }
 
   const totalPayoutsCop = payouts.reduce((sum, p) => sum + p.amount_cop, 0);
+  const totalTipPayoutsCop = payouts.reduce((sum, p) => sum + (p.tip_amount_cop ?? 0), 0);
+  const totalBasePayoutsCop = Math.max(0, totalPayoutsCop - totalTipPayoutsCop);
   const cashPayoutsCop = payouts
     .filter((p) => p.source_method === 'EFECTIVO')
     .reduce((sum, p) => sum + p.amount_cop, 0);
@@ -369,6 +432,8 @@ export async function listWorkerPayouts(
   return {
     shift: targetShift,
     total_payouts_cop: totalPayoutsCop,
+    total_base_payouts_cop: totalBasePayoutsCop,
+    total_tip_payouts_cop: totalTipPayoutsCop,
     cash_payouts_cop: cashPayoutsCop,
     payouts,
   };
@@ -439,7 +504,9 @@ export interface TipDistributionRecipientDto {
   payout_id: number;
   worker_name: string;
   role_label: string | null;
+  base_amount_cop?: number;
   tip_share_cop: number;
+  total_paid_cop?: number;
 }
 
 export interface ShiftTipDistributionDto {
@@ -513,6 +580,26 @@ export async function getShiftTipDistribution(
     recipients,
     distributed_at: row.distributed_at,
   };
+}
+
+/**
+ * Reparte exactamente el 100% de las propinas en COP enteros entre N trabajadores sin perder pesos:
+ * cada trabajador recibe `Math.floor(total / N)` y los primeros `total % N` reciben `+$1` COP.
+ */
+export function computeEqualTipShares(
+  totalTipsCop: number,
+  workersCount: number
+): {
+  baseShareCop: number;
+  remainderAssignedCop: number;
+  shares: number[];
+} {
+  const baseShareCop = Math.floor(totalTipsCop / workersCount);
+  const remainderAssignedCop = totalTipsCop - baseShareCop * workersCount;
+  const shares = Array.from({ length: workersCount }, (_, idx) =>
+    baseShareCop + (idx < remainderAssignedCop ? 1 : 0)
+  );
+  return { baseShareCop, remainderAssignedCop, shares };
 }
 
 function appendTipNote(existingNotes: string | null, shareCop: number): string {
@@ -653,7 +740,11 @@ export async function distributeShiftTipsEqually(
     }
 
     const workersCount = normalizedWorkers.length;
-    const sharePerWorkerCop = Math.floor(totalTipsCop / workersCount);
+    const {
+      baseShareCop: sharePerWorkerCop,
+      remainderAssignedCop: remainderCop,
+      shares,
+    } = computeEqualTipShares(totalTipsCop, workersCount);
     if (sharePerWorkerCop <= 0) {
       throw new AppError(
         400,
@@ -662,8 +753,8 @@ export async function distributeShiftTipsEqually(
       );
     }
 
-    const distributedTotalCop = sharePerWorkerCop * workersCount;
-    const remainderCop = totalTipsCop - distributedTotalCop;
+    // Se reparte el 100% de las propinas del turno (incluyendo residuo COP +$1 a los primeros N)
+    const distributedTotalCop = totalTipsCop;
     const nowIso = new Date().toISOString();
 
     const distInserted = await tx.get<{ id: number }>(
@@ -703,16 +794,22 @@ export async function distributeShiftTipsEqually(
     const updatedPayouts: WorkerPayoutRow[] = [];
     const usedPayoutIds = new Set<number>();
 
-    for (const worker of normalizedWorkers) {
+    for (let idx = 0; idx < normalizedWorkers.length; idx++) {
+      const worker = normalizedWorkers[idx]!;
+      const workerShareCop = shares[idx] ?? sharePerWorkerCop;
       let existingPayout: WorkerPayoutRow | undefined;
 
       if (worker.payoutId !== null && !usedPayoutIds.has(worker.payoutId)) {
-        existingPayout = await tx.get<WorkerPayoutRow>(
+        const byId = await tx.get<WorkerPayoutRow>(
           `SELECT ${PAYOUT_COLUMNS_SQL}
            FROM worker_payouts
            WHERE id = ? AND shift_id = ?`,
           [worker.payoutId, targetShift.id]
         );
+        // Solo fusionamos en la fila existente si coincide el medio de salida (evita descuadrar efectivo en cajón)
+        if (byId && byId.source_method === sourceMethod && byId.tip_distribution_id == null) {
+          existingPayout = byId;
+        }
       }
 
       if (!existingPayout) {
@@ -732,9 +829,9 @@ export async function distributeShiftTipsEqually(
       let finalPayoutId: number;
       if (existingPayout) {
         usedPayoutIds.add(existingPayout.id);
-        const nextAmount = existingPayout.amount_cop + sharePerWorkerCop;
-        const nextTip = (existingPayout.tip_amount_cop ?? 0) + sharePerWorkerCop;
-        const nextNotes = appendTipNote(existingPayout.notes, sharePerWorkerCop);
+        const nextAmount = existingPayout.amount_cop + workerShareCop;
+        const nextTip = (existingPayout.tip_amount_cop ?? 0) + workerShareCop;
+        const nextNotes = appendTipNote(existingPayout.notes, workerShareCop);
 
         await tx.run(
           `UPDATE worker_payouts
@@ -765,11 +862,11 @@ export async function distributeShiftTipsEqually(
             targetShift.id,
             worker.workerName,
             worker.roleLabel,
-            sharePerWorkerCop,
+            workerShareCop,
             sourceMethod,
             sourceMethod === 'EFECTIVO' ? null : paymentChannel,
             'Reparto equitativo de propinas',
-            sharePerWorkerCop,
+            workerShareCop,
             distId,
             nowIso,
           ]
@@ -790,11 +887,14 @@ export async function distributeShiftTipsEqually(
 
       if (refreshed) {
         updatedPayouts.push(refreshed);
+        const tipTotalOnRow = refreshed.tip_amount_cop ?? workerShareCop;
         recipientsSnapshot.push({
           payout_id: refreshed.id,
           worker_name: refreshed.worker_name,
           role_label: refreshed.role_label,
-          tip_share_cop: sharePerWorkerCop,
+          base_amount_cop: Math.max(0, refreshed.amount_cop - tipTotalOnRow),
+          tip_share_cop: workerShareCop,
+          total_paid_cop: refreshed.amount_cop,
         });
       }
     }

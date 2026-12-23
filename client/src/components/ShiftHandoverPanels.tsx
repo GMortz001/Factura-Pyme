@@ -303,7 +303,6 @@ interface ShiftCloseReconciliationPanelProps {
   openingCoinsCop: number;
   totalServiceTipsCop?: number;
   tipDistribution?: ShiftTipDistribution | null;
-  driveConfigured?: boolean;
   onOpenTipDistribution?: () => void;
   busy: boolean;
   onCancel: () => void;
@@ -312,7 +311,6 @@ interface ShiftCloseReconciliationPanelProps {
     closingBaseBillsCop: number;
     closingBaseCoinsCop: number;
     notes?: string;
-    sendToDrive?: boolean;
   }) => Promise<void>;
 }
 
@@ -324,7 +322,6 @@ export function ShiftCloseReconciliationPanel({
   openingCoinsCop,
   totalServiceTipsCop = 0,
   tipDistribution = null,
-  driveConfigured = false,
   onOpenTipDistribution,
   busy,
   onCancel,
@@ -346,7 +343,6 @@ export function ShiftCloseReconciliationPanel({
     defaultLeaveCoins > 0 ? String(defaultLeaveCoins) : ''
   );
   const [notes, setNotes] = useState('');
-  const [sendToDrive, setSendToDrive] = useState(driveConfigured);
 
   const countedCashCop = parseCopDigits(countedCashText);
   const closingBaseBillsCop = parseCopDigits(closingBillsText);
@@ -552,23 +548,6 @@ export function ShiftCloseReconciliationPanel({
         className="min-h-11 w-full rounded-xl border border-[#E5E7EB] bg-white px-3.5 text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#111827] focus:outline-none"
       />
 
-      <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-[#E5E7EB] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#111827]">
-        <input
-          type="checkbox"
-          checked={sendToDrive}
-          onChange={(e) => setSendToDrive(e.target.checked)}
-          className="h-4 w-4 accent-[#1E7E5A]"
-        />
-        <span>
-          Enviar Excel de arqueo a Google Drive al cerrar la jornada
-          {!driveConfigured && (
-            <span className="ml-1.5 font-medium text-[#B45309]">
-              (Drive no configurado — descarga local disponible)
-            </span>
-          )}
-        </span>
-      </label>
-
       <div className="flex justify-end gap-2">
         <button
           type="button"
@@ -587,7 +566,6 @@ export function ShiftCloseReconciliationPanel({
               closingBaseBillsCop,
               closingBaseCoinsCop,
               notes: notes.trim() || undefined,
-              sendToDrive,
             })
           }
           className="min-h-11 rounded-xl bg-[#C83E2B] px-5 text-xs font-bold text-white transition hover:bg-[#B03221] disabled:cursor-not-allowed disabled:bg-[#E5E7EB] disabled:text-[#9CA3AF]"

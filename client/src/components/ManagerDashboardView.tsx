@@ -3,9 +3,9 @@ import type { ManagementUser } from '../types';
 import { ActiveSessionsPanel } from './ActiveSessionsPanel';
 import { AdminUsersPanel } from './AdminUsersPanel';
 import {
-  IconCloudUpload,
   IconKey,
   IconPower,
+  IconReceipt,
   IconShield,
   IconUsers,
 } from './Icons';
@@ -82,8 +82,8 @@ export function ManagerDashboardView({ currentUser }: ManagerDashboardViewProps)
                 : 'text-[#6B7280] hover:bg-white hover:text-[#111827]'
             }`}
           >
-            <IconCloudUpload width={15} height={15} />
-            <span>Reportes y Drive</span>
+            <IconReceipt width={15} height={15} />
+            <span>Reportes Excel</span>
           </button>
 
           {isAdmin && (

@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWakeLock } from '../hooks/useWakeLock';
 import { api } from '../services/api';
 import type { KdsBatchCard, Station, UpdatableKdsStatus } from '../types';
-import { dispatchIncomingBatchAlert } from '../utils/alerts';
+import {
+  dispatchPosEventAlert,
+  playBellConfirmationChime,
+} from '../utils/alerts';
 import {
   computeLiveMinutes,
   formatColombiaTime,
@@ -11,6 +14,7 @@ import {
 } from '../utils/format';
 import {
   IconAlert,
+  IconBell,
   IconCheck,
   IconClock,
   IconFlame,
@@ -40,11 +44,14 @@ export function KdsView({ station, onConnectionChange }: KdsViewProps) {
     () => new Set()
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [bellNotice, setBellNotice] = useState<string | null>(null);
+  const [ringingBellKey, setRingingBellKey] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [selectedBatchId, setSelectedBatchId] = useState<number | null>(null);
 
   const seenItemIdsRef = useRef<Set<number>>(new Set());
   const initializedStationRef = useRef<Station | null>(null);
+  const eventCursorRef = useRef<number | null>(null);
 
   const fetchKdsQueue = useCallback(async () => {
     try {
@@ -77,22 +84,6 @@ export function KdsView({ station, onConnectionChange }: KdsViewProps) {
           const freshIds = new Set<number>(highlightedBatchIds);
           for (const incoming of newlyArrivedBatches) {
             freshIds.add(incoming.batch_id);
-            const totalUnits = incoming.items.reduce((acc, i) => acc + i.quantity, 0);
-            const summaryNames = incoming.items
-              .map((i) => `${i.quantity}x ${i.product_name_snapshot}`)
-              .join(', ');
-
-            const crossWarning = incoming.has_cross_station
-              ? station === 'PIZZERIA'
-                ? 'VA ACOMPAÑADO DE COCINA'
-                : 'VA ACOMPAÑADO DE PIZZERÍA'
-              : null;
-
-            dispatchIncomingBatchAlert({
-              title: `Orden #${incoming.shift_order_number ?? incoming.batch_id} · ${incoming.table_label}`,
-              subtitle: `${totalUnits} ítem(s): ${summaryNames}`,
-              crossStationWarning: crossWarning,
-            });
           }
           setHighlightedBatchIds(freshIds);
         }
@@ -115,23 +106,67 @@ export function KdsView({ station, onConnectionChange }: KdsViewProps) {
     }
   }, [station, onConnectionChange, highlightedBatchIds]);
 
+  const pollStationEvents = useCallback(async () => {
+    try {
+      const feed =
+        eventCursorRef.current === null
+          ? await api.getPosEvents(station)
+          : await api.getPosEvents(station, eventCursorRef.current);
+
+      if (eventCursorRef.current === null) {
+        eventCursorRef.current = feed.latest_event_id;
+        return;
+      }
+
+      eventCursorRef.current = Math.max(
+        eventCursorRef.current,
+        feed.latest_event_id
+      );
+      for (const event of feed.events) {
+        dispatchPosEventAlert(event);
+      }
+    } catch (err) {
+      console.error(`Error consultando eventos de ${station}:`, err);
+    }
+  }, [station]);
+
   useEffect(() => {
-    const initialTimer = setTimeout(() => {
-      void fetchKdsQueue();
-    }, 0);
+    eventCursorRef.current = null;
+    let pollTimer: number | null = null;
+    let clockTimer: number | null = null;
 
-    const pollTimer = setInterval(() => {
-      void fetchKdsQueue();
-    }, POLL_INTERVAL_MS);
+    const stopPolling = (): void => {
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (clockTimer !== null) window.clearInterval(clockTimer);
+      pollTimer = null;
+      clockTimer = null;
+    };
 
-    const clockTimer = setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
+    const startPolling = (): void => {
+      if (document.visibilityState !== 'visible' || pollTimer !== null) return;
+      void fetchKdsQueue();
+      void pollStationEvents();
+      pollTimer = window.setInterval(() => {
+        void fetchKdsQueue();
+        void pollStationEvents();
+      }, POLL_INTERVAL_MS);
+      clockTimer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    };
+
+    const handleVisibility = (): void => {
+      if (document.visibilityState === 'visible') {
+        setNowMs(Date.now());
+        startPolling();
+      } else {
+        stopPolling();
+      }
+    };
+    startPolling();
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
-      clearTimeout(initialTimer);
-      clearInterval(pollTimer);
-      clearInterval(clockTimer);
+      stopPolling();
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [station]);
@@ -194,6 +229,35 @@ export function KdsView({ station, onConnectionChange }: KdsViewProps) {
     }
   }
 
+  async function handleRingStationBell(batch?: KdsBatchCard): Promise<void> {
+    const key = batch ? `batch-${batch.batch_id}` : 'station';
+    if (ringingBellKey !== null) return;
+    setRingingBellKey(key);
+    setErrorMsg(null);
+    try {
+      const res = await api.ringStationBell(
+        station,
+        batch
+          ? {
+              tableNumber: batch.table_number,
+              sessionId: batch.session_id,
+              batchId: batch.batch_id,
+              shiftOrderNumber: batch.shift_order_number ?? batch.batch_id,
+            }
+          : undefined
+      );
+      playBellConfirmationChime();
+      setBellNotice(res.event.title);
+      setTimeout(() => setBellNotice(null), 3500);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudo enviar el timbre a Mesero.'
+      );
+    } finally {
+      setRingingBellKey(null);
+    }
+  }
+
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -236,6 +300,19 @@ export function KdsView({ station, onConnectionChange }: KdsViewProps) {
               <span>Pantalla activa</span>
             </span>
           )}
+          <button
+            type="button"
+            disabled={ringingBellKey !== null}
+            onClick={() => void handleRingStationBell()}
+            aria-label="Timbrar a Mesero"
+            title="Timbrar a Mesero"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#E5E7EB] bg-white text-[#6B7280] transition hover:border-[#C83E2B]/40 hover:bg-[#FDF2F0] hover:text-[#C83E2B] active:scale-[0.98] disabled:opacity-50"
+          >
+            <IconBell width={16} height={16} />
+            <span className="sr-only">
+              {ringingBellKey === 'station' ? 'Timbrando...' : 'Timbrar a Mesero'}
+            </span>
+          </button>
           {activeTab === 'QUEUE' && (
             <button
               type="button"
@@ -248,6 +325,13 @@ export function KdsView({ station, onConnectionChange }: KdsViewProps) {
           )}
         </div>
       </div>
+
+      {bellNotice && (
+        <div className="inline-flex items-center gap-2 rounded-xl border border-[#1B7A56]/30 bg-[#ECF8F2] px-3.5 py-2 text-xs font-bold text-[#1B7A56]">
+          <IconBell width={14} height={14} />
+          <span>Enviado a Mesero: {bellNotice}</span>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] p-3.5 text-sm font-semibold text-[#B91C1C]">
@@ -415,8 +499,10 @@ export function KdsView({ station, onConnectionChange }: KdsViewProps) {
           station={station}
           nowMs={nowMs}
           updatingItemId={updatingItemId}
+          ringingBell={ringingBellKey === `batch-${selectedBatch.batch_id}`}
           onClose={() => setSelectedBatchId(null)}
           onAdvanceItem={handleAdvanceItem}
+          onRingBell={() => void handleRingStationBell(selectedBatch)}
         />
       )}
     </section>
@@ -428,8 +514,10 @@ interface KdsBatchDetailModalProps {
   station: Station;
   nowMs: number;
   updatingItemId: number | null;
+  ringingBell: boolean;
   onClose: () => void;
   onAdvanceItem: (itemId: number, nextStatus: UpdatableKdsStatus) => Promise<void>;
+  onRingBell: () => void;
 }
 
 function KdsBatchDetailModal({
@@ -437,8 +525,10 @@ function KdsBatchDetailModal({
   station,
   nowMs,
   updatingItemId,
+  ringingBell,
   onClose,
   onAdvanceItem,
+  onRingBell,
 }: KdsBatchDetailModalProps) {
   const orderNumber = batch.shift_order_number ?? batch.batch_id;
   const counterpartLabel = station === 'PIZZERIA' ? 'Cocina' : 'Pizzería';
@@ -489,6 +579,15 @@ function KdsBatchDetailModal({
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={ringingBell}
+              onClick={onRingBell}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#C83E2B] px-3 text-xs font-bold text-white transition hover:bg-[#B03221] disabled:opacity-50"
+            >
+              <IconBell width={14} height={14} />
+              <span>{ringingBell ? 'Timbrando...' : 'Timbrar'}</span>
+            </button>
             <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#F3F4F6] px-3 py-2 text-sm font-extrabold text-[#111827] tabular-nums">
               <IconClock width={15} height={15} />
               {formatElapsedDuration(

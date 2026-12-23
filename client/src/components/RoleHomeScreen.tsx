@@ -279,7 +279,7 @@ export function RoleHomeScreen({
                   </span>
                 </div>
                 <span className="mt-0.5 block text-sm font-medium text-[#6B7280]">
-                  Control de sesiones remotas, PINs por sección, reportes Excel y Google Drive
+                  Control de sesiones remotas, PINs por sección y reportes Excel
                 </span>
               </div>
             </div>

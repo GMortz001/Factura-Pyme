@@ -3,16 +3,13 @@ import { api } from '../services/api';
 import type {
   AvailableReportPeriodsResponse,
   DailyReportResponse,
-  DriveStatusResponse,
   ExportPeriod,
   ReportMonthOption,
   ReportWeekOption,
 } from '../types';
-import { formatColombiaTime, formatCop } from '../utils/format';
+import { formatCop } from '../utils/format';
 import {
-  IconAlert,
   IconCheck,
-  IconCloudUpload,
   IconReceipt,
   IconRefresh,
 } from './Icons';
@@ -21,30 +18,25 @@ export function ManagerReportsDrivePanel() {
   const [selectedDate, setSelectedDate] = useState('');
   const [report, setReport] = useState<DailyReportResponse | null>(null);
   const [periods, setPeriods] = useState<AvailableReportPeriodsResponse | null>(null);
-  const [driveStatus, setDriveStatus] = useState<DriveStatusResponse | null>(null);
   const [selectedWeekKey, setSelectedWeekKey] = useState<string>('');
   const [selectedMonth, setSelectedMonth] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [exportingPeriod, setExportingPeriod] = useState<ExportPeriod | null>(null);
-  const [uploadingPeriod, setUploadingPeriod] = useState<ExportPeriod | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadAll = useCallback(async (date?: string) => {
     setLoading(true);
     try {
-      const [rep, per, drv] = await Promise.all([
+      const [rep, per] = await Promise.all([
         api.getDailyReport(date ? { date } : undefined),
         api
           .getReportPeriods()
           .catch((): AvailableReportPeriodsResponse => ({ months: [], weeks: [] })),
-        api.getDriveStatus().catch(() => null),
       ]);
       setReport(rep);
       setSelectedDate(rep.date);
       setPeriods(per);
-      setDriveStatus(drv);
       setErrorMsg(null);
     } catch (err) {
       setErrorMsg(
@@ -62,14 +54,12 @@ export function ManagerReportsDrivePanel() {
       api
         .getReportPeriods()
         .catch((): AvailableReportPeriodsResponse => ({ months: [], weeks: [] })),
-      api.getDriveStatus().catch(() => null),
     ])
-      .then(([rep, per, drv]) => {
+      .then(([rep, per]) => {
         if (!active) return;
         setReport(rep);
         setSelectedDate(rep.date);
         setPeriods(per);
-        setDriveStatus(drv);
         setErrorMsg(null);
         setLoading(false);
       })
@@ -113,7 +103,6 @@ export function ManagerReportsDrivePanel() {
     if (exportingPeriod) return;
     setExportingPeriod(period);
     setNotice(null);
-    setWarningMsg(null);
     setErrorMsg(null);
     try {
       const filename = await api.downloadArqueoExcel({
@@ -135,43 +124,6 @@ export function ManagerReportsDrivePanel() {
     }
   }
 
-  async function handleUploadToDrive(period: ExportPeriod): Promise<void> {
-    if (uploadingPeriod) return;
-    setUploadingPeriod(period);
-    setNotice(null);
-    setWarningMsg(null);
-    setErrorMsg(null);
-    try {
-      const res = await api.uploadArqueoToDrive({
-        period,
-        date: selectedDate || undefined,
-        shiftId: period === 'DAY' ? report?.shift?.id : undefined,
-        ...(period === 'MONTH' && effectiveMonth ? { month: effectiveMonth } : {}),
-        ...(period === 'WEEK' && effectiveWeek
-          ? { startDate: effectiveWeek.start_date, endDate: effectiveWeek.end_date }
-          : {}),
-        triggeredBy: 'Gerencia',
-      });
-
-      if (!res.configured || !res.uploaded) {
-        setWarningMsg(res.message);
-      } else {
-        setNotice(res.message);
-      }
-
-      const freshStatus = await api.getDriveStatus().catch(() => null);
-      if (freshStatus) setDriveStatus(freshStatus);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'No se pudo enviar el reporte a Google Drive.'
-      );
-    } finally {
-      setUploadingPeriod(null);
-    }
-  }
-
-  const isDriveConfigured = Boolean(driveStatus?.configured);
-
   return (
     <div className="space-y-4">
       {/* Resumen financiero rápido del día */}
@@ -182,7 +134,7 @@ export function ManagerReportsDrivePanel() {
               Reportes Excel (Diario, Semanal y Mensual)
             </h3>
             <p className="text-xs font-medium text-[#6B7280]">
-              Descarga directa o sincronización hacia la carpeta compartida de Google Drive.
+              Descarga directa de reportes contables con fórmulas y auditoría completa.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -244,13 +196,6 @@ export function ManagerReportsDrivePanel() {
           </div>
         )}
 
-        {warningMsg && (
-          <div className="flex items-start gap-2 rounded-xl border border-[#D97706]/35 bg-[#FEF6E7] px-3.5 py-2.5 text-xs font-semibold text-[#B45309]">
-            <IconAlert width={15} height={15} className="mt-0.5 shrink-0" />
-            <span>{warningMsg}</span>
-          </div>
-        )}
-
         {errorMsg && (
           <div className="rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-semibold text-[#B91C1C]">
             {errorMsg}
@@ -281,17 +226,6 @@ export function ManagerReportsDrivePanel() {
                 <IconReceipt width={15} height={15} />
                 <span>
                   {exportingPeriod === 'DAY' ? 'Generando...' : 'Descargar Excel Diario'}
-                </span>
-              </button>
-              <button
-                type="button"
-                disabled={uploadingPeriod !== null}
-                onClick={() => void handleUploadToDrive('DAY')}
-                className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-[#111827] bg-white px-3 text-xs font-bold text-[#111827] hover:bg-[#111827] hover:text-white disabled:opacity-50"
-              >
-                <IconCloudUpload width={15} height={15} />
-                <span>
-                  {uploadingPeriod === 'DAY' ? 'Enviando...' : 'Enviar Diario a Drive'}
                 </span>
               </button>
             </div>
@@ -337,17 +271,6 @@ export function ManagerReportsDrivePanel() {
                     : 'Descargar Excel Semanal'}
                 </span>
               </button>
-              <button
-                type="button"
-                disabled={uploadingPeriod !== null}
-                onClick={() => void handleUploadToDrive('WEEK')}
-                className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-bold text-[#111827] hover:border-[#111827] disabled:opacity-50"
-              >
-                <IconCloudUpload width={15} height={15} />
-                <span>
-                  {uploadingPeriod === 'WEEK' ? 'Enviando...' : 'Enviar Semanal a Drive'}
-                </span>
-              </button>
             </div>
           </div>
 
@@ -391,104 +314,9 @@ export function ManagerReportsDrivePanel() {
                     : 'Descargar Excel Mensual'}
                 </span>
               </button>
-              <button
-                type="button"
-                disabled={uploadingPeriod !== null}
-                onClick={() => void handleUploadToDrive('MONTH')}
-                className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-bold text-[#111827] hover:border-[#111827] disabled:opacity-50"
-              >
-                <IconCloudUpload width={15} height={15} />
-                <span>
-                  {uploadingPeriod === 'MONTH' ? 'Enviando...' : 'Enviar Mensual a Drive'}
-                </span>
-              </button>
             </div>
           </div>
         </div>
-      </div>
-
-      {/* Estado de configuración y último envío a Google Drive */}
-      <div className="pos-card space-y-3 rounded-xl p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
-                isDriveConfigured
-                  ? 'bg-[#ECF8F2] text-[#1E7E5A]'
-                  : 'border border-[#D97706]/35 bg-[#FEF6E7] text-[#B45309]'
-              }`}
-            >
-              <IconCloudUpload width={14} height={14} />
-              <span>
-                {driveStatus?.status_label ?? 'Verificando estado de Drive...'}
-              </span>
-            </span>
-            {driveStatus?.folder_id_preview && (
-              <span className="text-xs font-medium text-[#6B7280] tabular-nums">
-                Carpeta: <code>{driveStatus.folder_id_preview}</code>
-              </span>
-            )}
-          </div>
-
-          <button
-            type="button"
-            disabled={uploadingPeriod !== null}
-            onClick={() => void handleUploadToDrive('DAY')}
-            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-[#C83E2B] px-4 text-xs font-bold text-white transition hover:bg-[#B03221] disabled:opacity-50"
-          >
-            <IconCloudUpload width={15} height={15} />
-            <span>
-              {uploadingPeriod !== null
-                ? 'Sincronizando...'
-                : 'Sincronizar reporte del día ahora'}
-            </span>
-          </button>
-        </div>
-
-        {!isDriveConfigured && driveStatus && (
-          <div className="rounded-xl border border-[#D97706]/30 bg-[#FEF6E7] p-3 text-xs font-medium text-[#B45309]">
-            <p className="font-bold">Drive no configurado en el servidor</p>
-            <p className="mt-1">
-              La descarga local de Excel funciona con normalidad. Para activar la subida
-              automática a la carpeta del gerente, agrega en <code>server/.env</code>:{' '}
-              <strong>{driveStatus.missing_env_vars.join(', ')}</strong>.
-            </p>
-          </div>
-        )}
-
-        {driveStatus?.last_sync && (
-          <div className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold uppercase tracking-wider text-[#6B7280]">
-                Último envío registrado
-              </span>
-              <span className="font-semibold text-[#111827] tabular-nums">
-                {formatColombiaTime(driveStatus.last_sync.created_at)}
-              </span>
-            </div>
-            <p className="mt-1 font-bold text-[#111827]">
-              {driveStatus.last_sync.filename}{' '}
-              <span className="font-medium text-[#6B7280]">
-                ({driveStatus.last_sync.triggered_by})
-              </span>
-            </p>
-            {driveStatus.last_sync.drive_web_view_link && (
-              <a
-                href={driveStatus.last_sync.drive_web_view_link}
-                target="_blank"
-                rel="noreferrer"
-                className="mt-1 inline-block font-bold text-[#1E7E5A] underline"
-              >
-                Abrir archivo en Google Drive
-              </a>
-            )}
-            {driveStatus.last_sync.error_message && (
-              <p className="mt-1 font-medium text-[#B45309]">
-                {driveStatus.last_sync.error_message}
-              </p>
-            )}
-          </div>
-        )}
       </div>
     </div>
   );

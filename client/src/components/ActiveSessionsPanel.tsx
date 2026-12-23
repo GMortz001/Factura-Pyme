@@ -60,15 +60,25 @@ export function ActiveSessionsPanel() {
         setLoading(false);
       });
     const poll = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
       void loadSessions(true);
-    }, 4000);
+    }, 5000);
     const clock = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
       setNowMs(Date.now());
     }, 1000);
+    const handleVisibility = (): void => {
+      if (document.visibilityState === 'visible') {
+        setNowMs(Date.now());
+        void loadSessions(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       active = false;
       clearInterval(poll);
       clearInterval(clock);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [loadSessions]);
 

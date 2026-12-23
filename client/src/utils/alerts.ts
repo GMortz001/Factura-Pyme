@@ -1,9 +1,12 @@
-import type { AlertBannerMessage } from '../types';
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import type { AlertBannerMessage, PosEventItem } from '../types';
 
 type BannerListener = (banners: readonly AlertBannerMessage[]) => void;
 
 const VIBRATION_PATTERN_NEW_BATCH: number[] = [250, 100, 250, 100, 400];
 const VIBRATION_PATTERN_TEST: number[] = [180, 80, 220];
+const POS_NOTIFICATION_CHANNEL_ID = 'pos-events';
 
 let sharedAudioCtx: AudioContext | null = null;
 let audioUnlocked = false;
@@ -111,12 +114,30 @@ export async function unlockAndTestAlerts(): Promise<{
     vibrated = navigator.vibrate(VIBRATION_PATTERN_TEST);
   }
 
-  if (
-    typeof window !== 'undefined' &&
-    'Notification' in window &&
-    Notification.permission === 'default'
-  ) {
-    void Notification.requestPermission().catch(() => undefined);
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const { display } = await LocalNotifications.checkPermissions();
+      if (display !== 'granted') {
+        await LocalNotifications.requestPermissions();
+      }
+      if (Capacitor.getPlatform() === 'android') {
+        await LocalNotifications.createChannel({
+          id: POS_NOTIFICATION_CHANNEL_ID,
+          name: 'Alertas de pedidos',
+          description: 'Nuevas comandas, pedidos listos y timbres de estación.',
+          importance: 4,
+          vibration: false,
+        });
+      }
+    } else if (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'default'
+    ) {
+      await Notification.requestPermission();
+    }
+  } catch (err) {
+    console.error('No se pudieron habilitar las notificaciones locales:', err);
   }
 
   return { audioUnlocked, vibrated };
@@ -157,6 +178,25 @@ export function triggerHapticAlert(): boolean {
   return navigator.vibrate(VIBRATION_PATTERN_NEW_BATCH);
 }
 
+/**
+ * Timbre local corto de confirmación táctil/sonora cuando Cocina o Pizzería toca "Timbrar a Mesero".
+ */
+export function playBellConfirmationChime(): void {
+  const ctx = ensureAudioContext();
+  if (ctx) {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+    playToneSequence(ctx, [
+      { freq: 1046.5, startOffset: 0, duration: 0.14, gain: 0.5 },
+      { freq: 1318.51, startOffset: 0.15, duration: 0.22, gain: 0.6 },
+    ]);
+  }
+  if (isVibrationSupported()) {
+    navigator.vibrate(VIBRATION_PATTERN_TEST);
+  }
+}
+
 function emitBanners(): void {
   const snapshot = [...activeBanners];
   for (const listener of bannerListeners) {
@@ -186,10 +226,14 @@ export function dispatchIncomingBatchAlert(params: {
   title: string;
   subtitle: string;
   crossStationWarning: string | null;
-}): void {
+}, eventId?: number): void {
   const isCross = params.crossStationWarning !== null;
-  playComandaSound(isCross);
-  triggerHapticAlert();
+  const isVisible =
+    typeof document === 'undefined' || document.visibilityState === 'visible';
+  if (isVisible) {
+    playComandaSound(isCross);
+    triggerHapticAlert();
+  }
 
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const nextBanner: AlertBannerMessage = {
@@ -207,16 +251,19 @@ export function dispatchIncomingBatchAlert(params: {
     dismissAlertBanner(id);
   }, 14000);
 
-  if (
+  const bodyText = params.crossStationWarning
+    ? `${params.subtitle} · ${params.crossStationWarning}`
+    : params.subtitle;
+
+  if (eventId !== undefined && Capacitor.isNativePlatform()) {
+    void showNativeEventNotification(eventId, params.title, bodyText);
+  } else if (
     typeof window !== 'undefined' &&
     'Notification' in window &&
     Notification.permission === 'granted' &&
     document.visibilityState === 'hidden'
   ) {
     try {
-      const bodyText = params.crossStationWarning
-        ? `${params.subtitle} · ${params.crossStationWarning}`
-        : params.subtitle;
       new Notification(params.title, {
         body: bodyText,
         tag: `kds-alert-${id}`,
@@ -224,5 +271,54 @@ export function dispatchIncomingBatchAlert(params: {
     } catch {
       // Algunos WebViews Android no soportan el constructor directo de Notification
     }
+  }
+}
+
+export function dispatchPosEventAlert(event: PosEventItem): void {
+  dispatchIncomingBatchAlert(
+    {
+      title: event.title,
+      subtitle: event.body,
+      crossStationWarning:
+        event.event_type === 'STATION_BELL' ? 'TIMBRE DE ESTACIÓN' : null,
+    },
+    event.id
+  );
+}
+
+async function showNativeEventNotification(
+  eventId: number,
+  title: string,
+  body: string
+): Promise<void> {
+  try {
+    const { display } = await LocalNotifications.checkPermissions();
+    if (display !== 'granted') return;
+
+    if (Capacitor.getPlatform() === 'android') {
+      await LocalNotifications.createChannel({
+        id: POS_NOTIFICATION_CHANNEL_ID,
+        name: 'Alertas de pedidos',
+        description: 'Nuevas comandas, pedidos listos y timbres de estación.',
+        importance: 4,
+        vibration: false,
+      });
+    }
+
+    const notificationId = eventId % 2_147_483_647 || 1;
+    await LocalNotifications.schedule({
+      notifications: [
+        {
+          id: notificationId,
+          title,
+          body,
+          schedule: { at: new Date(Date.now() + 250) },
+          channelId: POS_NOTIFICATION_CHANNEL_ID,
+          extra: { eventId },
+        },
+      ],
+    });
+  } catch (err) {
+    console.error(`No se pudo mostrar la notificación del evento ${eventId}:`, err);
   }
 }

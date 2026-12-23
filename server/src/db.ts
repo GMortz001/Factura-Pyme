@@ -422,6 +422,26 @@ export function applySchema(db: SqliteDatabase): void {
       locked_until_ms INTEGER NOT NULL DEFAULT 0 CHECK (locked_until_ms >= 0),
       updated_at TEXT NOT NULL
     );
+
+    -- Cola liviana de eventos operativos en tiempo real (nueva comanda, ítem listo y timbre manual KDS)
+    CREATE TABLE IF NOT EXISTS pos_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_type TEXT NOT NULL CHECK (
+        event_type IN ('NEW_ORDER_BATCH', 'ORDER_ITEM_READY', 'STATION_BELL')
+      ),
+      target_role TEXT NOT NULL CHECK (
+        target_role IN ('MESERO', 'PIZZERIA', 'COCINA', 'CAJERO')
+      ),
+      station TEXT CHECK (station IS NULL OR station IN ('PIZZERIA', 'COCINA')),
+      table_number INTEGER,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pos_events_role_id
+      ON pos_events(target_role, id);
   `);
 
   // Migraciones idempotentes para bases existentes en disco

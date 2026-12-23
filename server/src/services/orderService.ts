@@ -716,9 +716,11 @@ export async function createOrderBatch(
   });
 
   if (notifyContext) {
-    void notifyNewOrderBatch(db, notifyContext).catch((err: unknown) => {
+    try {
+      await notifyNewOrderBatch(db, notifyContext);
+    } catch (err) {
       console.error('Error enviando notificación push de comanda:', err);
-    });
+    }
   }
 
   return result;

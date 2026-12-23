@@ -16,8 +16,6 @@ import type {
   DeviceRole,
   DistributeTipsPayload,
   DistributeTipsResponse,
-  DriveStatusResponse,
-  DriveUploadResponse,
   ExpenseCategory,
   ExpenseSourceMethod,
   ExportPeriod,
@@ -33,6 +31,8 @@ import type {
   MenuProduct,
   MenuResponse,
   OrderBatchResponse,
+  PosEventsFeedResponse,
+  RingStationBellResponse,
   OrderItemPayload,
   PaySessionPayload,
   PaySessionResponse,
@@ -99,17 +99,24 @@ export function saveStoredSectionSession(session: StoredSectionSession | null): 
   try {
     if (!session) {
       sessionStorage.removeItem(SECTION_SESSION_STORAGE_KEY);
+      localStorage.removeItem(SECTION_SESSION_STORAGE_KEY);
+    } else if (session.role === 'COCINA' || session.role === 'PIZZERIA') {
+      localStorage.setItem(SECTION_SESSION_STORAGE_KEY, JSON.stringify(session));
+      sessionStorage.removeItem(SECTION_SESSION_STORAGE_KEY);
     } else {
       sessionStorage.setItem(SECTION_SESSION_STORAGE_KEY, JSON.stringify(session));
+      localStorage.removeItem(SECTION_SESSION_STORAGE_KEY);
     }
   } catch {
-    // Ignorar restricciones de sessionStorage
+    // Ignorar restricciones de almacenamiento local
   }
 }
 
 export function loadStoredSectionSession(): StoredSectionSession | null {
   try {
-    const raw = sessionStorage.getItem(SECTION_SESSION_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(SECTION_SESSION_STORAGE_KEY) ??
+      sessionStorage.getItem(SECTION_SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredSectionSession>;
     if (
@@ -788,6 +795,41 @@ export const api = {
     });
   },
 
+  getPosEvents(role: DeviceRole, afterId?: number): Promise<PosEventsFeedResponse> {
+    const search = new URLSearchParams();
+    search.set('role', role);
+    if (afterId !== undefined) {
+      search.set('after_id', String(afterId));
+    }
+    return requestJson<PosEventsFeedResponse>(`/api/devices/events?${search.toString()}`);
+  },
+
+  ringStationBell(
+    station: 'PIZZERIA' | 'COCINA',
+    params?: {
+      tableNumber?: number;
+      sessionId?: number;
+      batchId?: number;
+      shiftOrderNumber?: number;
+      message?: string;
+    }
+  ): Promise<RingStationBellResponse> {
+    return requestJson<RingStationBellResponse>(`/api/kds/${station}/bell`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(params?.tableNumber !== undefined ? { table_number: params.tableNumber } : {}),
+        ...(params?.sessionId !== undefined ? { session_id: params.sessionId } : {}),
+        ...(params?.batchId !== undefined ? { batch_id: params.batchId } : {}),
+        ...(params?.shiftOrderNumber !== undefined
+          ? { shift_order_number: params.shiftOrderNumber }
+          : {}),
+        ...(params?.message && params.message.trim().length > 0
+          ? { message: params.message.trim() }
+          : {}),
+      }),
+    });
+  },
+
   verifyCashierPin(pin: string): Promise<{ valid: boolean }> {
     return requestJson<{ valid: boolean }>('/api/auth/cashier-pin', {
       method: 'POST',
@@ -948,41 +990,6 @@ export const api = {
     return requestJson<{ deleted_id: number }>(`/api/management/users/${userId}`, {
       method: 'DELETE',
     });
-  },
-
-  // --- Google Drive ---
-  getDriveStatus(): Promise<DriveStatusResponse> {
-    return requestJson<DriveStatusResponse>('/api/reports/drive/status');
-  },
-
-  uploadArqueoToDrive(params: {
-    period: ExportPeriod;
-    date?: string;
-    shiftId?: number;
-    month?: string;
-    startDate?: string;
-    endDate?: string;
-    triggeredBy?: string;
-  }): Promise<DriveUploadResponse> {
-    return requestJson<DriveUploadResponse>(
-      '/api/reports/drive/upload',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          period: params.period,
-          ...(params.date ? { date: params.date } : {}),
-          ...(params.period === 'DAY' && params.shiftId !== undefined
-            ? { shiftId: params.shiftId }
-            : {}),
-          ...(params.period === 'MONTH' && params.month ? { month: params.month } : {}),
-          ...(params.period === 'WEEK' && params.startDate && params.endDate
-            ? { startDate: params.startDate, endDate: params.endDate }
-            : {}),
-          ...(params.triggeredBy ? { triggered_by: params.triggeredBy } : {}),
-        }),
-      },
-      { timeoutMs: 25000 }
-    );
   },
 
   transferSession(

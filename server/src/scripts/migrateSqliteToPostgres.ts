@@ -1,6 +1,6 @@
 import path from 'node:path';
 import dotenv from 'dotenv';
-import { PostgresAdapter, type PosDatabase } from '../databaseAdapter';
+import { PostgresAdapter, type DbExecutor, type PosDatabase } from '../databaseAdapter';
 import { createDatabase, type SqliteDatabase } from '../db';
 import { applyPostgresSchema } from '../postgresSchema';
 
@@ -76,8 +76,8 @@ export const MIGRATION_TABLES: readonly TableMigrationSpec[] = [
   },
   {
     name: 'ticket_sequences',
-    columns: ['seq_key', 'last_value'],
-    conflictTarget: 'seq_key',
+    columns: ['name', 'current_value'],
+    conflictTarget: 'name',
     hasIdentityId: false,
   },
   {
@@ -307,11 +307,23 @@ export interface SqliteToPostgresMigrationResult {
   totalMigratedRows: number;
 }
 
-function getSqliteTableColumns(sqliteDb: SqliteDatabase, tableName: string): Set<string> {
+function getSqliteTableColumns(sqliteDb: SqliteDatabase, tableName: string): string[] {
   const rows = sqliteDb
     .prepare<[], { name: string }>(`PRAGMA table_info(${tableName})`)
     .all();
-  return new Set(rows.map((r) => r.name));
+  return rows.map((r) => r.name);
+}
+
+async function getPostgresTableColumns(
+  pgDb: DbExecutor,
+  tableName: string
+): Promise<Set<string>> {
+  const rows = await pgDb.all<{ column_name: string }>(
+    `SELECT column_name FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = ?`,
+    [tableName]
+  );
+  return new Set(rows.map((r) => r.column_name));
 }
 
 /**
@@ -334,7 +346,7 @@ export async function migrateSqliteToPostgres(
   await pgDb.transaction(async (tx) => {
     for (const spec of MIGRATION_TABLES) {
       const existingCols = getSqliteTableColumns(sqliteDb, spec.name);
-      if (existingCols.size === 0) {
+      if (existingCols.length === 0) {
         reports.push({
           table: spec.name,
           sqliteCount: 0,
@@ -344,7 +356,10 @@ export async function migrateSqliteToPostgres(
         continue;
       }
 
-      const activeColumns = spec.columns.filter((c) => existingCols.has(c));
+      // Columnas reales = intersección SQLite ∩ PostgreSQL (evita desajustes por migraciones históricas)
+      const pgCols = await getPostgresTableColumns(tx, spec.name);
+      const activeColumns =
+        pgCols.size > 0 ? existingCols.filter((c) => pgCols.has(c)) : existingCols;
       if (activeColumns.length === 0) {
         continue;
       }
@@ -363,8 +378,8 @@ export async function migrateSqliteToPostgres(
           ? `ON CONFLICT (${spec.conflictTarget}) DO NOTHING`
           : `ON CONFLICT (${spec.conflictTarget}) DO UPDATE SET ${updateColumns
               .map((col) =>
-                spec.name === 'ticket_sequences' && col === 'last_value'
-                  ? `last_value = GREATEST(ticket_sequences.last_value, excluded.last_value)`
+                spec.name === 'ticket_sequences' && col === 'current_value'
+                  ? `current_value = GREATEST(ticket_sequences.current_value, excluded.current_value)`
                   : `${col} = excluded.${col}`
               )
               .join(', ')}`;

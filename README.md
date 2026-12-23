@@ -19,9 +19,6 @@ Configura estas variables en **Render -> Service -> Environment** (referencia co
 | `INITIAL_ADMIN_EMAIL` | Recomendada | Correo del administrador inicial (si no existe aún en `admin_users`). |
 | `INITIAL_ADMIN_PASSWORD` | Recomendada | Contraseña inicial del administrador (mínimo 8 caracteres). |
 | `PORT` | Automática | Render asigna el puerto (`10000`); el servidor escucha en `0.0.0.0:$PORT`. |
-| `GOOGLE_DRIVE_FOLDER_ID` | Opcional | ID de la carpeta de Google Drive compartida con la Service Account. |
-| `GOOGLE_SERVICE_ACCOUNT_EMAIL` | Opcional | Correo de la Google Service Account con permiso de Editor en la carpeta. |
-| `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` | Opcional | Clave privada PEM de la Service Account (con `\n` escapados). |
 | `CORS_ALLOWED_ORIGINS` | Opcional | Orígenes extra separados por coma (además de `https://*.onrender.com`, `capacitor://localhost` y `ionic://localhost`). |
 
 ---
@@ -65,7 +62,7 @@ npm run db:migrate:supabase
 ### 5. Conectar el cliente Web / APK Capacitor
 - Configura `VITE_API_URL=https://<tu-servicio>.onrender.com/api` al compilar `client/`.
 - CORS ya permite automáticamente `https://*.onrender.com`, `capacitor://localhost`, `ionic://localhost` y expone `Content-Disposition` para descarga de reportes Excel.
-- En modo PostgreSQL/nube el servidor **no escribe backups ni archivos temporales en disco efímero**; el respaldo de datos lo gestiona Supabase y los reportes Excel se generan en memoria para descarga o subida directa a Google Drive.
+- En modo PostgreSQL/nube el servidor **no escribe backups ni archivos temporales en disco efímero**; el respaldo de datos lo gestiona Supabase y los reportes Excel se generan en memoria para descarga directa.
 
 ---
 

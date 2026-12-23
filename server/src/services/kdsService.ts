@@ -441,9 +441,11 @@ export async function updateKdsItemStatus(
   });
 
   if (readyNotifyData) {
-    void notifyItemReady(db, readyNotifyData).catch((err: unknown) => {
+    try {
+      await notifyItemReady(db, readyNotifyData);
+    } catch (err) {
       console.error('Error enviando notificación de ítem listo:', err);
-    });
+    }
   }
 
   return result;

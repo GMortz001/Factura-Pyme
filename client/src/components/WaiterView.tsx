@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBackHandler } from '../hooks/useBackHandler';
 import { api } from '../services/api';
 import type {
@@ -7,6 +7,7 @@ import type {
   MenuProduct,
   PizzaConfig,
 } from '../types';
+import { dispatchPosEventAlert } from '../utils/alerts';
 import { DEFAULT_JUICE_FLAVORS } from '../utils/menuTaxonomy';
 import { IconHistory, IconUtensils } from './Icons';
 import { TableMapGrid } from './TableMapGrid';
@@ -29,6 +30,29 @@ export function WaiterView({ onConnectionChange }: WaiterViewProps) {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const eventCursorRef = useRef<number | null>(null);
+
+  const pollWaiterEvents = useCallback(async () => {
+    try {
+      const feed =
+        eventCursorRef.current === null
+          ? await api.getPosEvents('MESERO')
+          : await api.getPosEvents('MESERO', eventCursorRef.current);
+
+      if (eventCursorRef.current === null) {
+        eventCursorRef.current = feed.latest_event_id;
+        return false;
+      }
+
+      eventCursorRef.current = Math.max(eventCursorRef.current, feed.latest_event_id);
+      for (const ev of feed.events) {
+        dispatchPosEventAlert(ev);
+      }
+      return feed.events.length > 0;
+    } catch {
+      return false;
+    }
+  }, []);
 
   const loadMenu = useCallback(async () => {
     try {
@@ -105,20 +129,48 @@ export function WaiterView({ onConnectionChange }: WaiterViewProps) {
         }
       });
 
-    const pollTimer = setInterval(() => {
-      void loadTables();
-    }, 4000);
+    let pollTimer: number | null = null;
+    let clockTimer: number | null = null;
 
-    const clockTimer = setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
+    const stopPolling = (): void => {
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (clockTimer !== null) window.clearInterval(clockTimer);
+      pollTimer = null;
+      clockTimer = null;
+    };
+
+    const startPolling = (): void => {
+      if (document.visibilityState !== 'visible' || pollTimer !== null) return;
+      pollTimer = window.setInterval(() => {
+        void loadTables();
+        void pollWaiterEvents();
+      }, 4000);
+      clockTimer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    };
+
+    if (document.visibilityState === 'visible') {
+      void pollWaiterEvents();
+      startPolling();
+    }
+
+    const handleVisibility = (): void => {
+      if (document.visibilityState === 'visible') {
+        setNowMs(Date.now());
+        void loadTables();
+        void pollWaiterEvents();
+        startPolling();
+      } else {
+        stopPolling();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       active = false;
-      clearInterval(pollTimer);
-      clearInterval(clockTimer);
+      stopPolling();
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [loadTables, onConnectionChange]);
+  }, [loadTables, pollWaiterEvents, onConnectionChange]);
 
   const selectedTable =
     selectedTableNumber !== null

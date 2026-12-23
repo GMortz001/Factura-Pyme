@@ -689,7 +689,9 @@ async function buildDayExport(
     { value: report.total_service_tips_cop, styleId: 'Currency' },
   ]);
   const tipDistText = report.tip_distribution
-    ? `Repartidas: $${report.tip_distribution.distributed_total_cop.toLocaleString('es-CO')} ($${report.tip_distribution.share_per_worker_cop.toLocaleString('es-CO')} × ${report.tip_distribution.workers_count} trabajadores)`
+    ? report.tip_distribution.remainder_cop > 0
+      ? `Repartidas: $${report.tip_distribution.distributed_total_cop.toLocaleString('es-CO')} (base $${report.tip_distribution.share_per_worker_cop.toLocaleString('es-CO')} × ${report.tip_distribution.workers_count} + residuo $${report.tip_distribution.remainder_cop.toLocaleString('es-CO')})`
+      : `Repartidas: $${report.tip_distribution.distributed_total_cop.toLocaleString('es-CO')} ($${report.tip_distribution.share_per_worker_cop.toLocaleString('es-CO')} × ${report.tip_distribution.workers_count} trabajadores)`
     : report.total_service_tips_cop > 0
       ? 'Pendiente de repartir'
       : 'N/A';
@@ -711,9 +713,22 @@ async function buildDayExport(
     { value: 'Gastos hormiga en efectivo' },
     { value: report.cash_expenses_cop, styleId: 'Currency' },
   ]);
+  const workerBasePayoutsRow = pushRow(summaryRows, [
+    { value: 'Pagos a trabajadores (pago base)' },
+    { value: report.total_worker_base_payouts_cop, styleId: 'Currency' },
+  ]);
+  const workerTipPayoutsRow = pushRow(summaryRows, [
+    { value: 'Pagos a trabajadores (propinas asignadas)' },
+    { value: report.total_worker_tip_payouts_cop, styleId: 'Currency' },
+  ]);
   pushRow(summaryRows, [
-    { value: 'Pagos a trabajadores (total)' },
-    { value: report.total_worker_payouts_cop, styleId: 'Currency' },
+    { value: 'Pagos a trabajadores (total pagado = base + propinas)', styleId: 'BoldText' },
+    {
+      value: report.total_worker_payouts_cop,
+      type: 'Number',
+      formula: `=SUM(R${workerBasePayoutsRow}C2:R${workerTipPayoutsRow}C2)`,
+      styleId: 'Currency',
+    },
   ]);
   const cashPayoutsRow = pushRow(summaryRows, [
     { value: 'Pagos a trabajadores en efectivo' },
@@ -1007,7 +1022,7 @@ async function buildDayExport(
   ]);
 
   // =========================================================================
-  // HOJA 4: Gastos y Personal (con Hora Ingreso/Salida 12 h, Horas, Tarifa/Hora)
+  // HOJA 4: Gastos y Personal (Pago Base + Propina Asignada = Total Pagado)
   // =========================================================================
   const outflowsRows: ExcelCell[][] = [];
   pushRow(outflowsRows, [
@@ -1024,18 +1039,27 @@ async function buildDayExport(
     { value: 'Horas', styleId: 'Header' },
     { value: 'Tarifa/Hora', styleId: 'Header' },
     { value: 'Método de Pago', styleId: 'Header' },
-    { value: 'Valor (COP)', styleId: 'Header' },
+    { value: 'Pago Base (COP)', styleId: 'Header' },
+    { value: 'Propina Asignada (COP)', styleId: 'Header' },
+    { value: 'Total Pagado (COP)', styleId: 'Header' },
     { value: 'Observaciones', styleId: 'Header' },
   ]);
 
   let firstOutflowRow = 0;
   let lastOutflowRow = 0;
   let totalWorkedHoursDay = 0;
+  let totalBasePayoutsDay = 0;
+  let totalTipPayoutsDay = 0;
 
   for (const payout of payoutsList.payouts) {
     if (typeof payout.worked_hours === 'number') {
       totalWorkedHoursDay += payout.worked_hours;
     }
+    const tipCop = payout.tip_amount_cop ?? 0;
+    const baseCop = Math.max(0, payout.amount_cop - tipCop);
+    totalBasePayoutsDay += baseCop;
+    totalTipPayoutsDay += tipCop;
+
     const rIdx = pushRow(outflowsRows, [
       { value: 'Pago trabajador' },
       { value: formatBogotaTime(payout.created_at) },
@@ -1050,7 +1074,14 @@ async function buildDayExport(
         ? { value: payout.hourly_rate_cop, type: 'Number', styleId: 'Currency' }
         : { value: '—' },
       { value: formatMethodWithChannel(payout.source_method, payout.payment_channel) },
-      { value: payout.amount_cop, styleId: 'Currency' },
+      { value: baseCop, type: 'Number', styleId: 'Currency' },
+      { value: tipCop, type: 'Number', styleId: 'Currency' },
+      {
+        value: payout.amount_cop,
+        type: 'Number',
+        formula: '=RC[-2]+RC[-1]',
+        styleId: 'Currency',
+      },
       { value: payout.notes ?? '' },
     ]);
     if (firstOutflowRow === 0) firstOutflowRow = rIdx;
@@ -1068,7 +1099,9 @@ async function buildDayExport(
       { value: '—' },
       { value: '—' },
       { value: formatMethodWithChannel(exp.source_method, exp.payment_channel) },
-      { value: exp.amount_cop, styleId: 'Currency' },
+      { value: '—' },
+      { value: '—' },
+      { value: exp.amount_cop, type: 'Number', styleId: 'Currency' },
       { value: '' },
     ]);
     if (firstOutflowRow === 0) firstOutflowRow = rIdx;
@@ -1098,6 +1131,22 @@ async function buildDayExport(
     },
     { value: '', styleId: 'TotalLabel' },
     { value: '', styleId: 'TotalLabel' },
+    {
+      value: totalBasePayoutsDay,
+      type: 'Number',
+      ...(firstOutflowRow > 0
+        ? { formula: `=SUM(R${firstOutflowRow}C:R${lastOutflowRow}C)` }
+        : {}),
+      styleId: 'TotalCurrency',
+    },
+    {
+      value: totalTipPayoutsDay,
+      type: 'Number',
+      ...(firstOutflowRow > 0
+        ? { formula: `=SUM(R${firstOutflowRow}C:R${lastOutflowRow}C)` }
+        : {}),
+      styleId: 'TotalCurrency',
+    },
     {
       value: totalOutflowsCop,
       type: 'Number',
@@ -1130,7 +1179,7 @@ async function buildDayExport(
     },
     {
       name: 'Gastos y Personal',
-      columnWidths: [110, 85, 175, 110, 85, 85, 65, 95, 135, 105, 175],
+      columnWidths: [110, 85, 175, 110, 85, 85, 65, 95, 135, 110, 125, 115, 175],
       rows: outflowsRows,
     },
   ]);
@@ -1317,11 +1366,14 @@ async function buildRangeExport(
     if (exp.shift_id !== null) acc.shiftIds.add(exp.shift_id);
   }
 
-  // 4. Pagos a trabajadores del rango
+  // 4. Pagos a trabajadores del rango (incluye propinas asignadas para desglose base + propina)
   const payoutRows = await db.all<WorkerPayoutRow & { business_date: string | null }>(
     `SELECT wp.id, wp.shift_id, wp.worker_name, wp.role_label, wp.amount_cop,
+            (wp.amount_cop - COALESCE(wp.tip_amount_cop, 0)) AS base_amount_cop,
             wp.source_method, wp.payment_channel, wp.entry_time, wp.exit_time,
-            wp.worked_hours, wp.hourly_rate_cop, wp.notes, wp.created_at, cs.business_date
+            wp.worked_hours, wp.hourly_rate_cop, wp.notes,
+            COALESCE(wp.tip_amount_cop, 0) AS tip_amount_cop,
+            wp.tip_distribution_id, wp.created_at, cs.business_date
      FROM worker_payouts wp
      LEFT JOIN cashier_shifts cs ON cs.id = wp.shift_id
      WHERE (cs.business_date >= ? AND cs.business_date <= ?)
@@ -1536,7 +1588,7 @@ async function buildRangeExport(
   appendClosingAuditBlock(summaryRows, generatedAtText, shiftsStatusSummary);
 
   // =========================================================================
-  // HOJA 2: Pagos Trabajadores (con Hora Ingreso/Salida 12 h, Horas, Tarifa/Hora y SUM)
+  // HOJA 2: Pagos Trabajadores (Pago Base + Propina Asignada = Total Pagado)
   // =========================================================================
   const workerSheetRows: ExcelCell[][] = [];
   pushRow(workerSheetRows, [
@@ -1556,13 +1608,17 @@ async function buildRangeExport(
     { value: 'Horas', styleId: 'Header' },
     { value: 'Tarifa/Hora', styleId: 'Header' },
     { value: 'Método de Pago', styleId: 'Header' },
-    { value: 'Valor (COP)', styleId: 'Header' },
+    { value: 'Pago Base (COP)', styleId: 'Header' },
+    { value: 'Propina Asignada (COP)', styleId: 'Header' },
+    { value: 'Total Pagado (COP)', styleId: 'Header' },
     { value: 'Observaciones', styleId: 'Header' },
   ]);
 
   let firstWorkerRow = 0;
   let lastWorkerRow = 0;
   let totWorkedHours = 0;
+  let totBasePayoutsAll = 0;
+  let totTipPayoutsAll = 0;
   let totPayoutsAll = 0;
 
   for (const wp of payoutRows) {
@@ -1570,7 +1626,12 @@ async function buildRangeExport(
     if (typeof wp.worked_hours === 'number') {
       totWorkedHours += wp.worked_hours;
     }
+    const tipCop = wp.tip_amount_cop ?? 0;
+    const baseCop = Math.max(0, wp.amount_cop - tipCop);
+    totBasePayoutsAll += baseCop;
+    totTipPayoutsAll += tipCop;
     totPayoutsAll += wp.amount_cop;
+
     const rIdx = pushRow(workerSheetRows, [
       { value: workDate },
       { value: formatBogotaTime(wp.created_at) },
@@ -1585,7 +1646,14 @@ async function buildRangeExport(
         ? { value: wp.hourly_rate_cop, type: 'Number', styleId: 'Currency' }
         : { value: '—' },
       { value: formatMethodWithChannel(wp.source_method, wp.payment_channel) },
-      { value: wp.amount_cop, styleId: 'Currency' },
+      { value: baseCop, type: 'Number', styleId: 'Currency' },
+      { value: tipCop, type: 'Number', styleId: 'Currency' },
+      {
+        value: wp.amount_cop,
+        type: 'Number',
+        formula: '=RC[-2]+RC[-1]',
+        styleId: 'Currency',
+      },
       { value: wp.notes ?? '' },
     ]);
     if (firstWorkerRow === 0) firstWorkerRow = rIdx;
@@ -1609,6 +1677,22 @@ async function buildRangeExport(
     },
     { value: '', styleId: 'TotalLabel' },
     { value: '', styleId: 'TotalLabel' },
+    {
+      value: totBasePayoutsAll,
+      type: 'Number',
+      ...(firstWorkerRow > 0
+        ? { formula: `=SUM(R${firstWorkerRow}C:R${lastWorkerRow}C)` }
+        : {}),
+      styleId: 'TotalCurrency',
+    },
+    {
+      value: totTipPayoutsAll,
+      type: 'Number',
+      ...(firstWorkerRow > 0
+        ? { formula: `=SUM(R${firstWorkerRow}C:R${lastWorkerRow}C)` }
+        : {}),
+      styleId: 'TotalCurrency',
+    },
     {
       value: totPayoutsAll,
       type: 'Number',
@@ -1758,7 +1842,7 @@ async function buildRangeExport(
     },
     {
       name: 'Pagos Trabajadores',
-      columnWidths: [90, 85, 165, 100, 85, 85, 65, 95, 135, 105, 175],
+      columnWidths: [90, 85, 165, 100, 85, 85, 65, 95, 135, 110, 125, 115, 175],
       rows: workerSheetRows,
     },
     {

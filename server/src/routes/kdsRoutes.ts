@@ -5,6 +5,7 @@ import {
   getKdsHistoryByStation,
   updateKdsItemStatus,
 } from '../services/kdsService';
+import { notifyStationBell } from '../services/notificationService';
 import { AppError } from '../types';
 
 function parsePositiveInt(raw: string, paramName: string): number {
@@ -26,6 +27,26 @@ export function createKdsRouter(customDb?: DatabaseInput): Router {
     const dateParam = typeof req.query.date === 'string' ? req.query.date : undefined;
     const history = await getKdsHistoryByStation(db, req.params.station, dateParam);
     res.status(200).json(history);
+  });
+
+  router.post('/:station/bell', async (req, res) => {
+    const db = resolvePosDb(customDb);
+    const body = (req.body ?? {}) as {
+      table_number?: unknown;
+      session_id?: unknown;
+      batch_id?: unknown;
+      shift_order_number?: unknown;
+      message?: unknown;
+    };
+    const dispatched = await notifyStationBell(db, {
+      stationInput: req.params.station,
+      tableNumberInput: body.table_number,
+      sessionIdInput: body.session_id,
+      batchIdInput: body.batch_id,
+      shiftOrderNumberInput: body.shift_order_number,
+      messageInput: body.message,
+    });
+    res.status(201).json(dispatched);
   });
 
   router.get('/:station', async (req, res) => {

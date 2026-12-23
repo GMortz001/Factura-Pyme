@@ -70,41 +70,6 @@ export interface SectionSessionsResponse {
   active_counts_by_role: Record<DeviceRole, number>;
 }
 
-export type DriveSyncStatus = 'SUCCESS' | 'FAILED' | 'SKIPPED_UNCONFIGURED';
-
-export interface DriveSyncRecord {
-  id: number;
-  period: ExportPeriod;
-  filename: string;
-  drive_file_id: string | null;
-  drive_web_view_link: string | null;
-  triggered_by: string;
-  status: DriveSyncStatus;
-  error_message: string | null;
-  created_at: string;
-}
-
-export interface DriveStatusResponse {
-  configured: boolean;
-  status_label: string;
-  missing_env_vars: string[];
-  folder_id_preview: string | null;
-  service_account_email: string | null;
-  last_sync: DriveSyncRecord | null;
-  recent_syncs: DriveSyncRecord[];
-}
-
-export interface DriveUploadResponse {
-  uploaded: boolean;
-  configured: boolean;
-  status: DriveSyncStatus;
-  filename: string;
-  drive_file_id: string | null;
-  drive_web_view_link: string | null;
-  synced_at: string;
-  message: string;
-}
-
 export type SessionStatus = 'OPEN' | 'PAID' | 'CANCELLED';
 
 export type PrepStatus = 'PENDING' | 'PREPARING' | 'READY' | 'DELIVERED' | 'CANCELLED';
@@ -596,6 +561,7 @@ export interface WorkerPayoutRecord {
   worker_name: string;
   role_label: string | null;
   amount_cop: number;
+  base_amount_cop?: number;
   source_method: ExpenseSourceMethod;
   payment_channel?: string | null;
   entry_time?: string | null;
@@ -612,7 +578,9 @@ export interface TipDistributionRecipient {
   payout_id: number;
   worker_name: string;
   role_label: string | null;
+  base_amount_cop?: number;
   tip_share_cop: number;
+  total_paid_cop?: number;
 }
 
 export interface ShiftTipDistribution {
@@ -648,6 +616,8 @@ export interface DistributeTipsResponse {
 export interface WorkerPayoutsListResponse {
   shift: CashierShift | null;
   total_payouts_cop: number;
+  total_base_payouts_cop?: number;
+  total_tip_payouts_cop?: number;
   cash_payouts_cop: number;
   payouts: WorkerPayoutRecord[];
 }
@@ -698,6 +668,8 @@ export interface DailyReportResponse {
   total_expenses_cop?: number;
   cash_expenses_cop?: number;
   total_worker_payouts_cop?: number;
+  total_worker_base_payouts_cop?: number;
+  total_worker_tip_payouts_cop?: number;
   cash_worker_payouts_cop?: number;
   net_cash_sales_cop?: number;
   expected_cash_in_drawer_cop?: number;
@@ -767,6 +739,30 @@ export interface DeviceRegistrationResponse {
     role: DeviceRole;
     updated_at: string;
   };
+}
+
+export type PosEventType = 'NEW_ORDER_BATCH' | 'ORDER_ITEM_READY' | 'STATION_BELL';
+
+export interface PosEventItem {
+  id: number;
+  event_type: PosEventType;
+  target_role: DeviceRole;
+  station: Station | null;
+  table_number: number | null;
+  title: string;
+  body: string;
+  data: Record<string, string>;
+  created_at: string;
+}
+
+export interface PosEventsFeedResponse {
+  role: DeviceRole;
+  latest_event_id: number;
+  events: PosEventItem[];
+}
+
+export interface RingStationBellResponse {
+  event: PosEventItem;
 }
 
 export interface AlertBannerMessage {

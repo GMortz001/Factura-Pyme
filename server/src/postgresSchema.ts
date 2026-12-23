@@ -25,6 +25,7 @@ export const POSTGRES_TABLES_IN_ORDER = [
   'session_logs',
   'drive_sync_logs',
   'auth_rate_limits',
+  'pos_events',
 ] as const;
 
 export function getPostgresSchemaSql(): string {

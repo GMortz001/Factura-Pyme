@@ -129,20 +129,28 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadNonce]);
 
-  // Heartbeat cada 4 segundos para cierre de sesión remoto inmediato en dispositivos operativos
+  // Validación liviana de sesión operativa solo en primer plano (sin polling agresivo en background)
   useEffect(() => {
     if (!loggedInSectionRole || !sectionToken || managerSession) {
       return;
     }
+    if (loggedInSectionRole === 'PIZZERIA' || loggedInSectionRole === 'COCINA') {
+      return;
+    }
 
-    const intervalId = setInterval(() => {
+    const checkIfVisible = (): void => {
+      if (document.visibilityState !== 'visible') return;
       void api.checkSectionSession().catch(() => {
         // 401 SESSION_REVOKED se captura automáticamente en api.ts
       });
-    }, 4000);
+    };
+
+    const intervalId = setInterval(checkIfVisible, 15000);
+    document.addEventListener('visibilitychange', checkIfVisible);
 
     return () => {
       clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', checkIfVisible);
     };
   }, [loggedInSectionRole, sectionToken, managerSession]);
 

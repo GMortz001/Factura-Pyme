@@ -11,12 +11,12 @@ import {
   translateSqlPlaceholdersToPg,
   type PosDatabase,
 } from '../src/databaseAdapter';
-import { createDatabase, type SqliteDatabase } from '../src/db';
+import { createDatabase, wrapSqliteAsPosDb, type SqliteDatabase } from '../src/db';
+import { resetOperationalDataPos } from '../src/services/operationalResetService';
 import { getPostgresSchemaSql, POSTGRES_TABLES_IN_ORDER } from '../src/postgresSchema';
 import { migrateSqliteToPostgres } from '../src/scripts/migrateSqliteToPostgres';
 import { seedDatabase } from '../src/seed';
 import { listDatabaseBackups, runDatabaseBackup } from '../src/services/backupService';
-import { setDriveTransportForTests } from '../src/services/googleDriveService';
 import {
   clearRecentNotifications,
   getRecentNotifications,
@@ -2439,72 +2439,18 @@ describe('FACTURA-PYME Fase 1: Backend Blindado y Suite de Estrés', () => {
       .set('Authorization', `Bearer ${managerToken}`)
       .expect(401);
 
-    // 4. Google Drive: comportamiento seguro sin variables .env y subida simulada con variables configuradas
-    const prevFolder = process.env.GOOGLE_DRIVE_FOLDER_ID;
-    const prevEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-    const prevKey = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+    // 4. Google Drive retirado de server/; descarga local de Excel intacta
+    await request(app).get('/api/reports/drive/status').expect(404);
+    await request(app)
+      .post('/api/reports/drive/upload')
+      .send({ period: 'DAY' })
+      .expect(404);
 
-    try {
-      delete process.env.GOOGLE_DRIVE_FOLDER_ID;
-      delete process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-      delete process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
-      setDriveTransportForTests(null);
-
-      const unconfiguredStatus = await request(app)
-        .get('/api/reports/drive/status')
-        .expect(200);
-      expect(unconfiguredStatus.body.configured).toBe(false);
-      expect(unconfiguredStatus.body.status_label).toBe('Drive no configurado');
-
-      const unconfiguredUpload = await request(app)
-        .post('/api/reports/drive/upload')
-        .send({ period: 'DAY', triggered_by: 'Caja' })
-        .expect(200);
-      expect(unconfiguredUpload.body.uploaded).toBe(false);
-      expect(unconfiguredUpload.body.configured).toBe(false);
-      expect(unconfiguredUpload.body.message).toContain('Drive no configurado');
-
-      // Ahora simular variables configuradas + transporte de prueba
-      process.env.GOOGLE_DRIVE_FOLDER_ID = 'folder-buona-pizza-12345';
-      process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = 'drive-bot@buona-pizza.iam.gserviceaccount.com';
-      process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY = '-----BEGIN PRIVATE KEY-----\\nMOCK\\n-----END PRIVATE KEY-----';
-
-      let capturedFilename = '';
-      let capturedSize = 0;
-      setDriveTransportForTests(async (input) => {
-        capturedFilename = input.filename;
-        capturedSize = input.contentBuffer.length;
-        return {
-          fileId: 'drive-file-001',
-          webViewLink: 'https://drive.google.com/file/d/drive-file-001/view',
-        };
-      });
-
-      const configuredUpload = await request(app)
-        .post('/api/reports/drive/upload')
-        .send({ period: 'DAY', triggered_by: 'Gerencia' })
-        .expect(200);
-      expect(configuredUpload.body.uploaded).toBe(true);
-      expect(configuredUpload.body.configured).toBe(true);
-      expect(configuredUpload.body.drive_file_id).toBe('drive-file-001');
-      expect(capturedFilename).toContain('buona-pizza-arqueo');
-      expect(capturedSize).toBeGreaterThan(200);
-
-      const statusAfterUpload = await request(app)
-        .get('/api/reports/drive/status')
-        .expect(200);
-      expect(statusAfterUpload.body.configured).toBe(true);
-      expect(statusAfterUpload.body.last_sync.drive_file_id).toBe('drive-file-001');
-      expect(statusAfterUpload.body.last_sync.status).toBe('SUCCESS');
-    } finally {
-      setDriveTransportForTests(null);
-      if (prevFolder !== undefined) process.env.GOOGLE_DRIVE_FOLDER_ID = prevFolder;
-      else delete process.env.GOOGLE_DRIVE_FOLDER_ID;
-      if (prevEmail !== undefined) process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = prevEmail;
-      else delete process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-      if (prevKey !== undefined) process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY = prevKey;
-      else delete process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
-    }
+    const localExport = await request(app)
+      .get('/api/reports/export?period=DAY')
+      .expect(200);
+    expect(localExport.headers['content-disposition']).toContain('buona-pizza-arqueo-dia');
+    expect(localExport.text).toContain('Worksheet ss:Name="Resumen Turno"');
   });
 
   it('20. prepara PostgreSQL/Supabase, CORS HTTPS (Render + Capacitor), /api/health real, modo sin disco efímero y script de migración', async () => {
@@ -2618,5 +2564,283 @@ describe('FACTURA-PYME Fase 1: Backend Blindado y Suite de Estrés', () => {
     expect(
       executedQueries.some((q) => q.includes('INSERT INTO products'))
     ).toBe(true);
+  });
+
+  it('21. limpieza operativa idempotente: purga ventas/turnos/sesiones, reinicia consecutivo y conserva catálogo, agotados, cuentas y PINs', async () => {
+    const pizza = findProduct('Pizza Personal');
+
+    // Datos de prueba: admin, sesión de sección, ingrediente agotado, turno, venta cobrada
+    await request(app)
+      .post('/api/management/bootstrap')
+      .send({
+        full_name: 'Admin Producción',
+        email: 'admin.prod@gmail.com',
+        password: 'AdminPassword2026!',
+      })
+      .expect(201);
+
+    await request(app)
+      .post('/api/auth/login-pin')
+      .send({ role: 'MESERO', pin: '1111' })
+      .expect(200);
+
+    const ingredient = db
+      .prepare<[], { id: number }>(`SELECT id FROM ingredients ORDER BY id LIMIT 1`)
+      .get()!;
+    db.prepare(`UPDATE ingredients SET is_available = 0 WHERE id = ?`).run(ingredient.id);
+
+    await request(app)
+      .post('/api/reports/shifts/open')
+      .send({ business_date: '2026-12-22', opening_bills_cop: 100000, opening_coins_cop: 0 })
+      .expect(201);
+
+    const order = await request(app)
+      .post('/api/orders')
+      .send({
+        table_number: 2,
+        idempotency_key: crypto.randomUUID(),
+        items: [{ product_id: pizza.id, quantity: 1 }],
+      })
+      .expect(201);
+    const paid = await request(app)
+      .post(`/api/sessions/${order.body.session.id as number}/pay`)
+      .send({
+        idempotency_key: crypto.randomUUID(),
+        method: 'EFECTIVO',
+        amount_cop: order.body.session.total_cop as number,
+      })
+      .expect(200);
+    expect(paid.body.session.ticket_number).toBe(1);
+
+    const pinsBefore = db
+      .prepare<[], { section_role: string; pin_hash: string; pin_ciphertext: string }>(
+        `SELECT section_role, pin_hash, pin_ciphertext FROM section_pins ORDER BY section_role`
+      )
+      .all();
+    expect(pinsBefore).toHaveLength(4);
+
+    const posDb = wrapSqliteAsPosDb(db);
+    const first = await resetOperationalDataPos(posDb);
+    const second = await resetOperationalDataPos(posDb);
+
+    expect(first.purgedBefore.table_sessions).toBeGreaterThan(0);
+    expect(first.purgedBefore.payments).toBeGreaterThan(0);
+    expect(first.purgedBefore.session_logs).toBeGreaterThan(0);
+    for (const count of Object.values(second.purgedAfter)) {
+      expect(count).toBe(0);
+    }
+    expect(second.preservedAfter).toEqual(first.preservedBefore);
+    expect(second.preservedAfter.admin_users).toBe(1);
+    expect(second.ticketSequenceValue).toBe(0);
+
+    // Agotados y PINs cifrados intactos (mismo hash y mismo ciphertext)
+    expect(
+      db.prepare<[number], { is_available: number }>(`SELECT is_available FROM ingredients WHERE id = ?`).get(ingredient.id)
+        ?.is_available
+    ).toBe(0);
+    expect(
+      db
+        .prepare<[], { section_role: string; pin_hash: string; pin_ciphertext: string }>(
+          `SELECT section_role, pin_hash, pin_ciphertext FROM section_pins ORDER BY section_role`
+        )
+        .all()
+    ).toEqual(pinsBefore);
+
+    // El sistema arranca limpio: nuevo turno id 1 y próxima factura 0001
+    const reopened = await request(app)
+      .post('/api/reports/shifts/open')
+      .send({ business_date: '2026-12-23', opening_bills_cop: 100000, opening_coins_cop: 0 })
+      .expect(201);
+    expect(reopened.body.shift.id).toBe(1);
+
+    const order2 = await request(app)
+      .post('/api/orders')
+      .send({
+        table_number: 2,
+        idempotency_key: crypto.randomUUID(),
+        items: [{ product_id: pizza.id, quantity: 1 }],
+      })
+      .expect(201);
+    expect(order2.body.session.id).toBe(1);
+    const paid2 = await request(app)
+      .post(`/api/sessions/${order2.body.session.id as number}/pay`)
+      .send({
+        idempotency_key: crypto.randomUUID(),
+        method: 'EFECTIVO',
+        amount_cop: order2.body.session.total_cop as number,
+      })
+      .expect(200);
+    expect(paid2.body.session.ticket_number).toBe(1);
+
+    // El PIN de Mesero sigue funcionando tras la limpieza
+    await request(app)
+      .post('/api/auth/login-pin')
+      .send({ role: 'MESERO', pin: '1111' })
+      .expect(200);
+  });
+
+  it('22. reparte residuo COP de propinas sin perder pesos (pago_base + propina_asignada), exporta Excel desglosado y emite eventos (pedido, LISTO y timbre manual)', async () => {
+    const pizza = findProduct('Pizza Personal');
+    const burger = findProduct('H. Sencilla');
+
+    const openShift = await request(app)
+      .post('/api/reports/shifts/open')
+      .send({
+        business_date: '2026-12-23',
+        opening_bills_cop: 100000,
+        opening_coins_cop: 20000,
+      })
+      .expect(201);
+    const shiftId = openShift.body.shift.id as number;
+
+    // Inicializar cursores de eventos para PIZZERIA y MESERO
+    const initPizzeriaFeed = await request(app)
+      .get('/api/devices/events?role=PIZZERIA')
+      .expect(200);
+    const initMeseroFeed = await request(app)
+      .get('/api/devices/events?role=MESERO')
+      .expect(200);
+    expect(initPizzeriaFeed.body.events).toEqual([]);
+    expect(initMeseroFeed.body.events).toEqual([]);
+
+    // 1. Crear pedido cruzado (Pizza + Hamburguesa) -> dispara NEW_ORDER_BATCH
+    const orderRes = await request(app)
+      .post('/api/orders')
+      .send({
+        table_number: 6,
+        idempotency_key: crypto.randomUUID(),
+        items: [
+          { product_id: pizza.id, quantity: 1 },
+          { product_id: burger.id, quantity: 1 },
+        ],
+      })
+      .expect(201);
+
+    const pizzeriaEvents = await request(app)
+      .get(`/api/devices/events?role=PIZZERIA&after_id=${initPizzeriaFeed.body.latest_event_id as number}`)
+      .expect(200);
+    expect(pizzeriaEvents.body.events).toHaveLength(1);
+    expect(pizzeriaEvents.body.events[0].event_type).toBe('NEW_ORDER_BATCH');
+    expect(pizzeriaEvents.body.events[0].table_number).toBe(6);
+
+    // 2. Marcar ítem LISTO en KDS -> dispara ORDER_ITEM_READY hacia MESERO
+    const pizzaItemId = (
+      orderRes.body.batch.items as Array<{ id: number; station: string }>
+    ).find((it) => it.station === 'PIZZERIA')!.id;
+
+    await request(app)
+      .patch(`/api/kds/items/${pizzaItemId}/status`)
+      .send({ status: 'READY' })
+      .expect(200);
+
+    // 3. Timbre manual desde Pizzería y Cocina -> dispara STATION_BELL hacia MESERO
+    const bellPizzeria = await request(app)
+      .post('/api/kds/PIZZERIA/bell')
+      .send({ table_number: 6, shift_order_number: 1 })
+      .expect(201);
+    expect(bellPizzeria.body.event.event_type).toBe('STATION_BELL');
+    expect(bellPizzeria.body.event.target_role).toBe('MESERO');
+
+    const bellCocina = await request(app)
+      .post('/api/kds/COCINA/bell')
+      .send({ message: 'Recoger pedido urgente en ventanilla' })
+      .expect(201);
+    expect(bellCocina.body.event.event_type).toBe('STATION_BELL');
+
+    const meseroEvents = await request(app)
+      .get(`/api/devices/events?role=MESERO&after_id=${initMeseroFeed.body.latest_event_id as number}`)
+      .expect(200);
+    const meseroTypes = (meseroEvents.body.events as Array<{ event_type: string }>).map(
+      (e) => e.event_type
+    );
+    expect(meseroTypes).toEqual(['ORDER_ITEM_READY', 'STATION_BELL', 'STATION_BELL']);
+
+    // 4. Cobrar cuenta con propina $10.000 COP (no divisible exactamente entre 3 -> 3334 + 3333 + 3333 = 10000)
+    const sessionId = orderRes.body.session.id as number;
+    const orderSubtotal = orderRes.body.session.total_cop as number;
+    await request(app)
+      .post(`/api/sessions/${sessionId}/pay`)
+      .send({
+        idempotency_key: crypto.randomUUID(),
+        method: 'EFECTIVO',
+        amount_cop: orderSubtotal + 10000,
+        service_tip_cop: 10000,
+      })
+      .expect(200);
+
+    // Pago base registrado ANTES del reparto para Trabajador 1 ($50.000)
+    const baseBefore = await request(app)
+      .post('/api/reports/worker-payouts')
+      .send({
+        worker_name: 'Ana Mesera',
+        role_label: 'Mesero',
+        amount_cop: 50000,
+        source_method: 'EFECTIVO',
+      })
+      .expect(201);
+
+    const dist = await request(app)
+      .post('/api/reports/tips/distribute')
+      .send({
+        shift_id: shiftId,
+        source_method: 'EFECTIVO',
+        workers: [
+          {
+            payout_id: baseBefore.body.payout.id,
+            worker_name: 'Ana Mesera',
+            role_label: 'Mesero',
+          },
+          { worker_name: 'Bruno Pizzero', role_label: 'Pizzero' },
+          { worker_name: 'Clara Cocina', role_label: 'Cocina' },
+        ],
+      })
+      .expect(201);
+
+    expect(dist.body.distribution.total_tips_cop).toBe(10000);
+    expect(dist.body.distribution.share_per_worker_cop).toBe(3333);
+    expect(dist.body.distribution.remainder_cop).toBe(1);
+    expect(dist.body.distribution.distributed_total_cop).toBe(10000);
+
+    // Pago base registrado DESPUÉS del reparto para Bruno Pizzero ($60.000) -> consolida 60000 + 3333 = 63333
+    const baseAfter = await request(app)
+      .post('/api/reports/worker-payouts')
+      .send({
+        worker_name: 'Bruno Pizzero',
+        role_label: 'Pizzero',
+        amount_cop: 60000,
+        source_method: 'EFECTIVO',
+      })
+      .expect(201);
+    expect(baseAfter.body.payout.base_amount_cop).toBe(60000);
+    expect(baseAfter.body.payout.tip_amount_cop).toBe(3333);
+    expect(baseAfter.body.payout.amount_cop).toBe(63333);
+
+    const payoutsList = await request(app)
+      .get(`/api/reports/worker-payouts?shiftId=${shiftId}`)
+      .expect(200);
+    expect(payoutsList.body.total_base_payouts_cop).toBe(110000);
+    expect(payoutsList.body.total_tip_payouts_cop).toBe(10000);
+    expect(payoutsList.body.total_payouts_cop).toBe(120000);
+
+    // 5. Verificar exportadores Excel (Día y Mes) con columnas Pago Base, Propina Asignada y Total Pagado
+    const dayExcel = await request(app)
+      .get(`/api/reports/export?period=DAY&shiftId=${shiftId}`)
+      .expect(200);
+    expect(dayExcel.text).toContain('Pago Base (COP)');
+    expect(dayExcel.text).toContain('Propina Asignada (COP)');
+    expect(dayExcel.text).toContain('Total Pagado (COP)');
+    expect(dayExcel.text).toContain('Pagos a trabajadores (pago base)');
+    expect(dayExcel.text).toContain('Pagos a trabajadores (propinas asignadas)');
+    expect(dayExcel.text).toContain('ss:Formula="=RC[-2]+RC[-1]"');
+    expect(dayExcel.text).not.toContain('Google Drive');
+
+    const monthExcel = await request(app)
+      .get('/api/reports/export?period=MONTH&month=2026-12')
+      .expect(200);
+    expect(monthExcel.text).toContain('Worksheet ss:Name="Pagos Trabajadores"');
+    expect(monthExcel.text).toContain('Pago Base (COP)');
+    expect(monthExcel.text).toContain('Propina Asignada (COP)');
+    expect(monthExcel.text).toContain('Total Pagado (COP)');
+    expect(monthExcel.text).not.toContain('Google Drive');
   });
 });

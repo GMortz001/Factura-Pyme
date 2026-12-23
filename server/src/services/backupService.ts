@@ -3,7 +3,6 @@ import path from 'node:path';
 import type { DatabaseInput, PosDatabase, SqliteDatabase } from '../db';
 import { resolvePosDb } from '../db';
 import { AppError } from '../types';
-import { isGoogleDriveConfigured, uploadReportExcelToDrive } from './googleDriveService';
 import { generateArqueoExcelExport } from './reportExportService';
 
 export interface BackupFileInfo {
@@ -18,7 +17,7 @@ export interface BackupRunResult {
   created_at: string;
   retained_count: number;
   pruned_count: number;
-  storage?: 'local-sqlite' | 'supabase-cloud' | 'google-drive';
+  storage?: 'local-sqlite' | 'supabase-cloud';
 }
 
 const DEFAULT_BACKUP_DIR = path.resolve(__dirname, '..', '..', 'data', 'backups');
@@ -134,8 +133,7 @@ export async function runDatabaseBackup(
 
 /**
  * Respaldo seguro para entornos efímeros en la nube (Render + Supabase):
- * - En PostgreSQL / nube: NUNCA escribe archivos a disco efímero; genera el reporte en memoria
- *   y lo sube a Google Drive si está configurado, o confirma respaldo gestionado en Supabase.
+ * - En PostgreSQL / nube: NUNCA escribe archivos a disco efímero; confirma respaldo gestionado en Supabase.
  * - En SQLite local: ejecuta respaldo en caliente `runDatabaseBackup`.
  */
 export async function runCloudOrLocalBackup(
@@ -146,21 +144,6 @@ export async function runCloudOrLocalBackup(
     const nowIso = new Date().toISOString();
     const exported = await generateArqueoExcelExport(db, { period: 'DAY' });
     const sizeBytes = Buffer.byteLength(exported.xml, 'utf8');
-
-    if (isGoogleDriveConfigured()) {
-      const uploaded = await uploadReportExcelToDrive(db, {
-        period: 'DAY',
-        triggeredBy: 'Respaldo manual en nube',
-      });
-      return {
-        filename: uploaded.filename,
-        size_bytes: sizeBytes,
-        created_at: uploaded.synced_at,
-        retained_count: 1,
-        pruned_count: 0,
-        storage: 'google-drive',
-      };
-    }
 
     return {
       filename: `supabase-managed-${exported.filename}`,

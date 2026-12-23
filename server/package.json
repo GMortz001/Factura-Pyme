@@ -8,7 +8,8 @@
     "test:watch": "vitest",
     "seed": "tsx src/seed.ts",
     "demo:month": "tsx src/scripts/seedMonthlyDemo.ts",
-    "reset:ops": "tsx src/scripts/seedMonthlyDemo.ts --reset-only",
+    "reset:ops": "tsx src/scripts/resetOperationalData.ts --target=sqlite",
+    "reset:ops:supabase": "tsx src/scripts/resetOperationalData.ts --target=supabase",
     "db:init:supabase": "tsx src/scripts/initPostgresSchema.ts",
     "db:migrate:supabase": "tsx src/scripts/migrateSqliteToPostgres.ts",
     "typecheck": "tsc --noEmit",
@@ -25,7 +26,6 @@
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
-    "googleapis": "^191.0.0",
     "pg": "^8.23.1"
   },
   "devDependencies": {
