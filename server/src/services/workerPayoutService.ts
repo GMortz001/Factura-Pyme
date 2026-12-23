@@ -1,0 +1,826 @@
+import type { DbExecutor, PosDatabase } from '../databaseAdapter';
+import {
+  AppError,
+  EXPENSE_SOURCE_METHODS,
+  type CashierShiftRow,
+  type ExpenseSourceMethod,
+  type WorkerPayoutRow,
+} from '../types';
+import { resolveBogotaDayBounds } from './paymentService';
+import {
+  getActiveShift,
+  getOrOpenActiveShift,
+  getShiftById,
+} from './shiftService';
+
+export interface CreateWorkerPayoutInput {
+  worker_name?: unknown;
+  role_label?: unknown;
+  amount_cop?: unknown;
+  source_method?: unknown;
+  payment_channel?: unknown;
+  entry_time?: unknown;
+  exit_time?: unknown;
+  worked_hours?: unknown;
+  hourly_rate_cop?: unknown;
+  notes?: unknown;
+}
+
+export interface WorkerPayoutsListDto {
+  shift: CashierShiftRow | null;
+  total_payouts_cop: number;
+  cash_payouts_cop: number;
+  payouts: WorkerPayoutRow[];
+}
+
+const HH_MM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export function computeExactWorkedHours(entryTime: string, exitTime: string): number {
+  const entryMatch = HH_MM_REGEX.exec(entryTime.trim());
+  const exitMatch = HH_MM_REGEX.exec(exitTime.trim());
+  if (!entryMatch || !exitMatch) {
+    throw new AppError(
+      400,
+      'INVALID_TIME_FORMAT',
+      'Las horas de entrada y salida deben tener formato HH:mm (ej. 16:00, 00:00).'
+    );
+  }
+
+  const entryMinutes = Number(entryMatch[1]) * 60 + Number(entryMatch[2]);
+  const exitMinutes = Number(exitMatch[1]) * 60 + Number(exitMatch[2]);
+
+  if (entryMinutes === exitMinutes) {
+    throw new AppError(
+      400,
+      'INVALID_TIME_RANGE',
+      'La hora de salida debe ser distinta a la hora de entrada.'
+    );
+  }
+
+  const elapsedMinutes =
+    exitMinutes > entryMinutes
+      ? exitMinutes - entryMinutes
+      : 24 * 60 - entryMinutes + exitMinutes;
+
+  return Math.round((elapsedMinutes / 60) * 100) / 100;
+}
+
+const PAYOUT_COLUMNS_SQL = `
+  id,
+  shift_id,
+  worker_name,
+  role_label,
+  amount_cop,
+  source_method,
+  payment_channel,
+  entry_time,
+  exit_time,
+  worked_hours,
+  hourly_rate_cop,
+  notes,
+  COALESCE(tip_amount_cop, 0) AS tip_amount_cop,
+  tip_distribution_id,
+  created_at
+`;
+
+export async function createWorkerPayout(
+  db: PosDatabase,
+  input: CreateWorkerPayoutInput
+): Promise<WorkerPayoutRow> {
+  if (typeof input.worker_name !== 'string' || input.worker_name.trim().length < 2) {
+    throw new AppError(
+      400,
+      'INVALID_WORKER_NAME',
+      'Ingresa el nombre del trabajador (mínimo 2 caracteres).'
+    );
+  }
+
+  const cleanName = input.worker_name.trim();
+  if (cleanName.length > 80) {
+    throw new AppError(
+      400,
+      'WORKER_NAME_TOO_LONG',
+      'El nombre del trabajador no puede superar los 80 caracteres.'
+    );
+  }
+
+  let roleLabel: string | null = null;
+  if (input.role_label !== undefined && input.role_label !== null) {
+    if (typeof input.role_label !== 'string') {
+      throw new AppError(400, 'INVALID_WORKER_ROLE', 'El cargo del trabajador debe ser texto.');
+    }
+    const trimmedRole = input.role_label.trim();
+    if (trimmedRole.length > 40) {
+      throw new AppError(
+        400,
+        'WORKER_ROLE_TOO_LONG',
+        'El cargo del trabajador no puede superar los 40 caracteres.'
+      );
+    }
+    roleLabel = trimmedRole.length > 0 ? trimmedRole : null;
+  }
+
+  let entryTime: string | null = null;
+  if (input.entry_time !== undefined && input.entry_time !== null && input.entry_time !== '') {
+    if (typeof input.entry_time !== 'string' || !HH_MM_REGEX.test(input.entry_time.trim())) {
+      throw new AppError(
+        400,
+        'INVALID_ENTRY_TIME',
+        'La hora de entrada debe estar en formato HH:mm.'
+      );
+    }
+    entryTime = input.entry_time.trim();
+  }
+
+  let exitTime: string | null = null;
+  if (input.exit_time !== undefined && input.exit_time !== null && input.exit_time !== '') {
+    if (typeof input.exit_time !== 'string' || !HH_MM_REGEX.test(input.exit_time.trim())) {
+      throw new AppError(
+        400,
+        'INVALID_EXIT_TIME',
+        'La hora de salida debe estar en formato HH:mm.'
+      );
+    }
+    exitTime = input.exit_time.trim();
+  }
+
+  if ((entryTime && !exitTime) || (!entryTime && exitTime)) {
+    throw new AppError(
+      400,
+      'INCOMPLETE_TIME_RANGE',
+      'Debes indicar tanto la hora de entrada como la hora de salida.'
+    );
+  }
+
+  let workedHours: number | null = null;
+  if (entryTime && exitTime) {
+    workedHours = computeExactWorkedHours(entryTime, exitTime);
+  } else if (input.worked_hours !== undefined && input.worked_hours !== null) {
+    if (
+      typeof input.worked_hours !== 'number' ||
+      !Number.isFinite(input.worked_hours) ||
+      input.worked_hours <= 0 ||
+      input.worked_hours > 24
+    ) {
+      throw new AppError(
+        400,
+        'INVALID_WORKED_HOURS',
+        'Las horas trabajadas deben ser un número mayor a 0 y menor o igual a 24.'
+      );
+    }
+    workedHours = Math.round(input.worked_hours * 100) / 100;
+  }
+
+  let hourlyRateCop: number | null = null;
+  if (input.hourly_rate_cop !== undefined && input.hourly_rate_cop !== null) {
+    if (
+      typeof input.hourly_rate_cop !== 'number' ||
+      !Number.isInteger(input.hourly_rate_cop) ||
+      input.hourly_rate_cop < 0
+    ) {
+      throw new AppError(
+        400,
+        'INVALID_HOURLY_RATE',
+        'La tarifa por hora debe ser un entero mayor o igual a 0 en COP.'
+      );
+    }
+    hourlyRateCop = input.hourly_rate_cop > 0 ? input.hourly_rate_cop : null;
+  }
+
+  let resolvedAmountCop: number | null = null;
+  if (input.amount_cop !== undefined && input.amount_cop !== null) {
+    if (
+      typeof input.amount_cop !== 'number' ||
+      !Number.isInteger(input.amount_cop) ||
+      input.amount_cop <= 0
+    ) {
+      throw new AppError(
+        400,
+        'INVALID_PAYOUT_AMOUNT',
+        'El valor del pago debe ser un entero positivo en pesos colombianos (COP).'
+      );
+    }
+    resolvedAmountCop = input.amount_cop;
+  } else if (workedHours !== null && hourlyRateCop !== null && hourlyRateCop > 0) {
+    resolvedAmountCop = Math.round(workedHours * hourlyRateCop);
+  }
+
+  if (resolvedAmountCop === null || resolvedAmountCop <= 0) {
+    throw new AppError(
+      400,
+      'INVALID_PAYOUT_AMOUNT',
+      'El valor del pago debe ser un entero positivo en pesos colombianos (COP).'
+    );
+  }
+
+  let sourceMethod: ExpenseSourceMethod = 'EFECTIVO';
+  if (input.source_method !== undefined && input.source_method !== null) {
+    if (
+      typeof input.source_method !== 'string' ||
+      !(EXPENSE_SOURCE_METHODS as readonly string[]).includes(input.source_method)
+    ) {
+      throw new AppError(
+        400,
+        'INVALID_PAYOUT_SOURCE',
+        `Origen inválido. Permitidos: ${EXPENSE_SOURCE_METHODS.join(', ')}.`
+      );
+    }
+    sourceMethod = input.source_method as ExpenseSourceMethod;
+  }
+
+  let paymentChannel: string | null = null;
+  if (input.payment_channel !== undefined && input.payment_channel !== null) {
+    if (typeof input.payment_channel !== 'string') {
+      throw new AppError(400, 'INVALID_PAYMENT_CHANNEL', 'El canal de pago debe ser texto.');
+    }
+    const trimmedChannel = input.payment_channel.trim();
+    if (trimmedChannel.length > 60) {
+      throw new AppError(
+        400,
+        'PAYMENT_CHANNEL_TOO_LONG',
+        'El canal o referencia de pago no puede superar los 60 caracteres.'
+      );
+    }
+    paymentChannel = trimmedChannel.length > 0 ? trimmedChannel : null;
+  } else if (
+    sourceMethod === 'NEQUI' ||
+    sourceMethod === 'TRANSFERENCIA' ||
+    sourceMethod === 'DAVIPLATA'
+  ) {
+    paymentChannel =
+      sourceMethod === 'NEQUI'
+        ? 'Nequi'
+        : sourceMethod === 'DAVIPLATA'
+          ? 'Daviplata'
+          : 'Transferencia';
+  }
+
+  let notes: string | null = null;
+  if (input.notes !== undefined && input.notes !== null) {
+    if (typeof input.notes !== 'string') {
+      throw new AppError(400, 'INVALID_PAYOUT_NOTES', 'Las notas deben ser texto.');
+    }
+    const trimmedNotes = input.notes.trim();
+    if (trimmedNotes.length > 160) {
+      throw new AppError(
+        400,
+        'PAYOUT_NOTES_TOO_LONG',
+        'Las notas no pueden superar los 160 caracteres.'
+      );
+    }
+    notes = trimmedNotes.length > 0 ? trimmedNotes : null;
+  }
+
+  const finalAmountCop = resolvedAmountCop;
+
+  return db.transaction(async (tx): Promise<WorkerPayoutRow> => {
+    const nowIso = new Date().toISOString();
+    const activeShift = await getOrOpenActiveShift(tx, nowIso);
+
+    const created = await tx.get<WorkerPayoutRow>(
+      `INSERT INTO worker_payouts (
+         shift_id,
+         worker_name,
+         role_label,
+         amount_cop,
+         source_method,
+         payment_channel,
+         entry_time,
+         exit_time,
+         worked_hours,
+         hourly_rate_cop,
+         notes,
+         created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING ${PAYOUT_COLUMNS_SQL}`,
+      [
+        activeShift.id,
+        cleanName,
+        roleLabel,
+        finalAmountCop,
+        sourceMethod,
+        sourceMethod === 'EFECTIVO' ? null : paymentChannel,
+        entryTime,
+        exitTime,
+        workedHours,
+        hourlyRateCop,
+        notes,
+        nowIso,
+      ]
+    );
+
+    if (!created) {
+      throw new AppError(
+        500,
+        'WORKER_PAYOUT_CREATE_FAILED',
+        'No se pudo registrar el pago al trabajador.'
+      );
+    }
+
+    return created;
+  });
+}
+
+export async function listWorkerPayouts(
+  db: DbExecutor,
+  options?: { shiftId?: number; date?: string }
+): Promise<WorkerPayoutsListDto> {
+  let targetShift: CashierShiftRow | null = null;
+  if (options?.shiftId !== undefined) {
+    targetShift = await getShiftById(db, options.shiftId);
+    if (!targetShift) {
+      throw new AppError(404, 'SHIFT_NOT_FOUND', 'La jornada solicitada no existe.');
+    }
+  } else if (!options?.date || options.date.trim().length === 0) {
+    targetShift = await getActiveShift(db);
+  }
+
+  let payouts: WorkerPayoutRow[];
+  if (targetShift) {
+    payouts = await db.all<WorkerPayoutRow>(
+      `SELECT ${PAYOUT_COLUMNS_SQL}
+       FROM worker_payouts
+       WHERE shift_id = ?
+       ORDER BY created_at DESC, id DESC`,
+      [targetShift.id]
+    );
+  } else {
+    const { targetDate, startUtcIso, endUtcIso } = resolveBogotaDayBounds(options?.date);
+    payouts = await db.all<WorkerPayoutRow>(
+      `SELECT wp.id, wp.shift_id, wp.worker_name, wp.role_label, wp.amount_cop,
+              wp.source_method, wp.payment_channel, wp.entry_time, wp.exit_time,
+              wp.worked_hours, wp.hourly_rate_cop, wp.notes,
+              COALESCE(wp.tip_amount_cop, 0) AS tip_amount_cop,
+              wp.tip_distribution_id, wp.created_at
+       FROM worker_payouts wp
+       LEFT JOIN cashier_shifts cs ON cs.id = wp.shift_id
+       WHERE cs.business_date = ?
+          OR (wp.shift_id IS NULL AND wp.created_at >= ? AND wp.created_at < ?)
+       ORDER BY wp.created_at DESC, wp.id DESC`,
+      [targetDate, startUtcIso, endUtcIso]
+    );
+  }
+
+  const totalPayoutsCop = payouts.reduce((sum, p) => sum + p.amount_cop, 0);
+  const cashPayoutsCop = payouts
+    .filter((p) => p.source_method === 'EFECTIVO')
+    .reduce((sum, p) => sum + p.amount_cop, 0);
+
+  return {
+    shift: targetShift,
+    total_payouts_cop: totalPayoutsCop,
+    cash_payouts_cop: cashPayoutsCop,
+    payouts,
+  };
+}
+
+export async function deleteWorkerPayout(
+  db: PosDatabase,
+  payoutId: number
+): Promise<{ deleted_id: number }> {
+  if (!Number.isInteger(payoutId) || payoutId <= 0) {
+    throw new AppError(400, 'INVALID_PAYOUT_ID', 'ID de pago inválido.');
+  }
+
+  return db.transaction(async (tx): Promise<{ deleted_id: number }> => {
+    const payout = await tx.get<WorkerPayoutRow>(
+      `SELECT ${PAYOUT_COLUMNS_SQL}
+       FROM worker_payouts
+       WHERE id = ?`,
+      [payoutId]
+    );
+
+    if (!payout) {
+      throw new AppError(404, 'WORKER_PAYOUT_NOT_FOUND', 'El pago indicado no existe.');
+    }
+
+    if (payout.shift_id !== null) {
+      const shift = await tx.get<{ status: 'OPEN' | 'CLOSED' }>(
+        `SELECT status FROM cashier_shifts WHERE id = ?`,
+        [payout.shift_id]
+      );
+
+      if (shift && shift.status === 'CLOSED') {
+        throw new AppError(
+          409,
+          'SHIFT_ALREADY_CLOSED',
+          'No se puede eliminar un pago de una jornada de caja que ya fue cerrada.'
+        );
+      }
+    }
+
+    if (payout.tip_distribution_id != null) {
+      throw new AppError(
+        409,
+        'PAYOUT_HAS_DISTRIBUTED_TIPS',
+        'No se puede eliminar un pago que ya incluye reparto auditado de propinas.'
+      );
+    }
+
+    await tx.run(`DELETE FROM worker_payouts WHERE id = ?`, [payoutId]);
+    return { deleted_id: payoutId };
+  });
+}
+
+export interface TipDistributionRecipientInput {
+  payout_id?: unknown;
+  worker_name?: unknown;
+  role_label?: unknown;
+}
+
+export interface DistributeShiftTipsInput {
+  shift_id?: unknown;
+  workers?: unknown;
+  source_method?: unknown;
+  payment_channel?: unknown;
+}
+
+export interface TipDistributionRecipientDto {
+  payout_id: number;
+  worker_name: string;
+  role_label: string | null;
+  tip_share_cop: number;
+}
+
+export interface ShiftTipDistributionDto {
+  id: number;
+  shift_id: number;
+  total_tips_cop: number;
+  workers_count: number;
+  share_per_worker_cop: number;
+  distributed_total_cop: number;
+  remainder_cop: number;
+  source_method: ExpenseSourceMethod;
+  payment_channel: string | null;
+  recipients: TipDistributionRecipientDto[];
+  distributed_at: string;
+}
+
+export interface DistributeShiftTipsResultDto {
+  distribution: ShiftTipDistributionDto;
+  updated_payouts: WorkerPayoutRow[];
+}
+
+export async function getShiftTipDistribution(
+  db: DbExecutor,
+  shiftId: number
+): Promise<ShiftTipDistributionDto | null> {
+  const row = await db.get<{
+    id: number;
+    shift_id: number;
+    total_tips_cop: number;
+    workers_count: number;
+    share_per_worker_cop: number;
+    distributed_total_cop: number;
+    remainder_cop: number;
+    source_method: ExpenseSourceMethod;
+    payment_channel: string | null;
+    recipients_snapshot_json: string;
+    distributed_at: string;
+  }>(
+    `SELECT id, shift_id, total_tips_cop, workers_count, share_per_worker_cop,
+            distributed_total_cop, remainder_cop, source_method, payment_channel,
+            recipients_snapshot_json, distributed_at
+     FROM shift_tip_distributions
+     WHERE shift_id = ?`,
+    [shiftId]
+  );
+
+  if (!row) {
+    return null;
+  }
+
+  let recipients: TipDistributionRecipientDto[] = [];
+  try {
+    const parsed = JSON.parse(row.recipients_snapshot_json) as unknown;
+    if (Array.isArray(parsed)) {
+      recipients = parsed as TipDistributionRecipientDto[];
+    }
+  } catch {
+    recipients = [];
+  }
+
+  return {
+    id: row.id,
+    shift_id: row.shift_id,
+    total_tips_cop: row.total_tips_cop,
+    workers_count: row.workers_count,
+    share_per_worker_cop: row.share_per_worker_cop,
+    distributed_total_cop: row.distributed_total_cop,
+    remainder_cop: row.remainder_cop,
+    source_method: row.source_method,
+    payment_channel: row.payment_channel,
+    recipients,
+    distributed_at: row.distributed_at,
+  };
+}
+
+function appendTipNote(existingNotes: string | null, shareCop: number): string {
+  const formatted = shareCop.toLocaleString('es-CO');
+  const tag = `Propina turno: +$${formatted}`;
+  if (!existingNotes || existingNotes.trim().length === 0) {
+    return tag;
+  }
+  const combined = `${existingNotes.trim()} · ${tag}`;
+  return combined.length <= 160 ? combined : combined.slice(0, 160);
+}
+
+export async function distributeShiftTipsEqually(
+  db: PosDatabase,
+  input: DistributeShiftTipsInput
+): Promise<DistributeShiftTipsResultDto> {
+  let explicitShiftId: number | null = null;
+  if (input.shift_id !== undefined && input.shift_id !== null) {
+    if (
+      typeof input.shift_id !== 'number' ||
+      !Number.isInteger(input.shift_id) ||
+      input.shift_id <= 0
+    ) {
+      throw new AppError(400, 'INVALID_SHIFT_ID', 'shift_id debe ser un entero positivo.');
+    }
+    explicitShiftId = input.shift_id;
+  }
+
+  if (!Array.isArray(input.workers) || input.workers.length === 0 || input.workers.length > 20) {
+    throw new AppError(
+      400,
+      'INVALID_TIP_WORKERS',
+      'Selecciona entre 1 y 20 trabajadores para repartir las propinas.'
+    );
+  }
+
+  const normalizedWorkers: Array<{
+    payoutId: number | null;
+    workerName: string;
+    roleLabel: string | null;
+  }> = [];
+
+  for (const raw of input.workers as TipDistributionRecipientInput[]) {
+    if (!raw || typeof raw !== 'object') {
+      throw new AppError(400, 'INVALID_TIP_WORKER_ENTRY', 'Trabajador inválido.');
+    }
+    if (typeof raw.worker_name !== 'string' || raw.worker_name.trim().length < 2) {
+      throw new AppError(
+        400,
+        'INVALID_WORKER_NAME',
+        'Cada trabajador debe tener un nombre válido (mínimo 2 caracteres).'
+      );
+    }
+    const cleanName = raw.worker_name.trim().slice(0, 80);
+    const roleLabel =
+      typeof raw.role_label === 'string' && raw.role_label.trim().length > 0
+        ? raw.role_label.trim().slice(0, 40)
+        : null;
+    let payoutId: number | null = null;
+    if (raw.payout_id !== undefined && raw.payout_id !== null) {
+      if (
+        typeof raw.payout_id !== 'number' ||
+        !Number.isInteger(raw.payout_id) ||
+        raw.payout_id <= 0
+      ) {
+        throw new AppError(400, 'INVALID_PAYOUT_ID', 'payout_id debe ser un entero positivo.');
+      }
+      payoutId = raw.payout_id;
+    }
+
+    normalizedWorkers.push({ payoutId, workerName: cleanName, roleLabel });
+  }
+
+  let sourceMethod: ExpenseSourceMethod = 'EFECTIVO';
+  if (input.source_method !== undefined && input.source_method !== null) {
+    if (
+      typeof input.source_method !== 'string' ||
+      !(EXPENSE_SOURCE_METHODS as readonly string[]).includes(input.source_method)
+    ) {
+      throw new AppError(
+        400,
+        'INVALID_PAYOUT_SOURCE',
+        `Origen inválido. Permitidos: ${EXPENSE_SOURCE_METHODS.join(', ')}.`
+      );
+    }
+    sourceMethod = input.source_method as ExpenseSourceMethod;
+  }
+
+  let paymentChannel: string | null = null;
+  if (
+    sourceMethod !== 'EFECTIVO' &&
+    typeof input.payment_channel === 'string' &&
+    input.payment_channel.trim().length > 0
+  ) {
+    paymentChannel = input.payment_channel.trim().slice(0, 60);
+  }
+
+  return db.transaction(async (tx): Promise<DistributeShiftTipsResultDto> => {
+    const targetShift =
+      explicitShiftId !== null ? await getShiftById(tx, explicitShiftId) : await getActiveShift(tx);
+
+    if (!targetShift) {
+      throw new AppError(
+        404,
+        'SHIFT_NOT_FOUND',
+        'No se encontró la jornada de caja para repartir las propinas.'
+      );
+    }
+
+    const existingDist = await tx.get<{ id: number }>(
+      `SELECT id FROM shift_tip_distributions WHERE shift_id = ?`,
+      [targetShift.id]
+    );
+
+    if (existingDist) {
+      throw new AppError(
+        409,
+        'TIPS_ALREADY_DISTRIBUTED',
+        'Las propinas de esta jornada ya fueron repartidas.'
+      );
+    }
+
+    const tipSumRow = await tx.get<{ total_tips_cop: number }>(
+      `SELECT COALESCE(SUM(service_tip_cop), 0) AS total_tips_cop
+       FROM table_sessions
+       WHERE status = 'PAID'
+         AND shift_id = ?`,
+      [targetShift.id]
+    );
+
+    const totalTipsCop = tipSumRow?.total_tips_cop ?? 0;
+    if (totalTipsCop <= 0) {
+      throw new AppError(
+        400,
+        'NO_TIPS_TO_DISTRIBUTE',
+        'No hay propinas acumuladas en esta jornada para repartir.'
+      );
+    }
+
+    const workersCount = normalizedWorkers.length;
+    const sharePerWorkerCop = Math.floor(totalTipsCop / workersCount);
+    if (sharePerWorkerCop <= 0) {
+      throw new AppError(
+        400,
+        'TIP_SHARE_TOO_SMALL',
+        'El acumulado de propinas no alcanza para repartir al menos $1 COP por trabajador.'
+      );
+    }
+
+    const distributedTotalCop = sharePerWorkerCop * workersCount;
+    const remainderCop = totalTipsCop - distributedTotalCop;
+    const nowIso = new Date().toISOString();
+
+    const distInserted = await tx.get<{ id: number }>(
+      `INSERT INTO shift_tip_distributions (
+         shift_id,
+         total_tips_cop,
+         workers_count,
+         share_per_worker_cop,
+         distributed_total_cop,
+         remainder_cop,
+         source_method,
+         payment_channel,
+         recipients_snapshot_json,
+         distributed_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING id`,
+      [
+        targetShift.id,
+        totalTipsCop,
+        workersCount,
+        sharePerWorkerCop,
+        distributedTotalCop,
+        remainderCop,
+        sourceMethod,
+        paymentChannel,
+        '[]',
+        nowIso,
+      ]
+    );
+
+    if (!distInserted) {
+      throw new AppError(500, 'TIP_DISTRIBUTION_FAILED', 'No se pudo registrar el reparto de propinas.');
+    }
+
+    const distId = distInserted.id;
+    const recipientsSnapshot: TipDistributionRecipientDto[] = [];
+    const updatedPayouts: WorkerPayoutRow[] = [];
+    const usedPayoutIds = new Set<number>();
+
+    for (const worker of normalizedWorkers) {
+      let existingPayout: WorkerPayoutRow | undefined;
+
+      if (worker.payoutId !== null && !usedPayoutIds.has(worker.payoutId)) {
+        existingPayout = await tx.get<WorkerPayoutRow>(
+          `SELECT ${PAYOUT_COLUMNS_SQL}
+           FROM worker_payouts
+           WHERE id = ? AND shift_id = ?`,
+          [worker.payoutId, targetShift.id]
+        );
+      }
+
+      if (!existingPayout) {
+        const candidates = await tx.all<WorkerPayoutRow>(
+          `SELECT ${PAYOUT_COLUMNS_SQL}
+           FROM worker_payouts
+           WHERE shift_id = ?
+             AND LOWER(worker_name) = LOWER(?)
+             AND source_method = ?
+             AND tip_distribution_id IS NULL
+           ORDER BY id ASC`,
+          [targetShift.id, worker.workerName, sourceMethod]
+        );
+        existingPayout = candidates.find((c) => !usedPayoutIds.has(c.id));
+      }
+
+      let finalPayoutId: number;
+      if (existingPayout) {
+        usedPayoutIds.add(existingPayout.id);
+        const nextAmount = existingPayout.amount_cop + sharePerWorkerCop;
+        const nextTip = (existingPayout.tip_amount_cop ?? 0) + sharePerWorkerCop;
+        const nextNotes = appendTipNote(existingPayout.notes, sharePerWorkerCop);
+
+        await tx.run(
+          `UPDATE worker_payouts
+           SET amount_cop = ?,
+               tip_amount_cop = ?,
+               tip_distribution_id = ?,
+               notes = ?
+           WHERE id = ?`,
+          [nextAmount, nextTip, distId, nextNotes, existingPayout.id]
+        );
+        finalPayoutId = existingPayout.id;
+      } else {
+        const insertedPayout = await tx.get<{ id: number }>(
+          `INSERT INTO worker_payouts (
+             shift_id,
+             worker_name,
+             role_label,
+             amount_cop,
+             source_method,
+             payment_channel,
+             notes,
+             tip_amount_cop,
+             tip_distribution_id,
+             created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           RETURNING id`,
+          [
+            targetShift.id,
+            worker.workerName,
+            worker.roleLabel,
+            sharePerWorkerCop,
+            sourceMethod,
+            sourceMethod === 'EFECTIVO' ? null : paymentChannel,
+            'Reparto equitativo de propinas',
+            sharePerWorkerCop,
+            distId,
+            nowIso,
+          ]
+        );
+        if (!insertedPayout) {
+          throw new AppError(500, 'WORKER_PAYOUT_CREATE_FAILED', 'Error creando pago de propina.');
+        }
+        finalPayoutId = insertedPayout.id;
+        usedPayoutIds.add(finalPayoutId);
+      }
+
+      const refreshed = await tx.get<WorkerPayoutRow>(
+        `SELECT ${PAYOUT_COLUMNS_SQL}
+         FROM worker_payouts
+         WHERE id = ?`,
+        [finalPayoutId]
+      );
+
+      if (refreshed) {
+        updatedPayouts.push(refreshed);
+        recipientsSnapshot.push({
+          payout_id: refreshed.id,
+          worker_name: refreshed.worker_name,
+          role_label: refreshed.role_label,
+          tip_share_cop: sharePerWorkerCop,
+        });
+      }
+    }
+
+    await tx.run(
+      `UPDATE shift_tip_distributions
+       SET recipients_snapshot_json = ?
+       WHERE id = ?`,
+      [JSON.stringify(recipientsSnapshot), distId]
+    );
+
+    return {
+      distribution: {
+        id: distId,
+        shift_id: targetShift.id,
+        total_tips_cop: totalTipsCop,
+        workers_count: workersCount,
+        share_per_worker_cop: sharePerWorkerCop,
+        distributed_total_cop: distributedTotalCop,
+        remainder_cop: remainderCop,
+        source_method: sourceMethod,
+        payment_channel: paymentChannel,
+        recipients: recipientsSnapshot,
+        distributed_at: nowIso,
+      },
+      updated_payouts: updatedPayouts,
+    };
+  });
+}
