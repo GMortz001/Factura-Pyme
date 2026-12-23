@@ -2105,6 +2105,24 @@ describe('FACTURA-PYME Fase 1: Backend Blindado y Suite de Estrés', () => {
         source_method: 'EFECTIVO',
       })
       .expect(201);
+    const lauraPayout = await request(app)
+      .post('/api/reports/worker-payouts')
+      .send({
+        worker_name: 'Laura Caja',
+        role_label: 'Caja',
+        amount_cop: 30000,
+        source_method: 'EFECTIVO',
+      })
+      .expect(201);
+    const diegoPayout = await request(app)
+      .post('/api/reports/worker-payouts')
+      .send({
+        worker_name: 'Diego Pizzero',
+        role_label: 'Pizzero',
+        amount_cop: 40000,
+        source_method: 'EFECTIVO',
+      })
+      .expect(201);
 
     const distRes = await request(app)
       .post('/api/reports/tips/distribute')
@@ -2117,8 +2135,16 @@ describe('FACTURA-PYME Fase 1: Backend Blindado y Suite de Estrés', () => {
             worker_name: 'Carlos Mesero',
             role_label: 'Mesero',
           },
-          { worker_name: 'Laura Caja', role_label: 'Caja' },
-          { worker_name: 'Diego Pizzero', role_label: 'Pizzero' },
+          {
+            payout_id: lauraPayout.body.payout.id,
+            worker_name: 'Laura Caja',
+            role_label: 'Caja',
+          },
+          {
+            payout_id: diegoPayout.body.payout.id,
+            worker_name: 'Diego Pizzero',
+            role_label: 'Pizzero',
+          },
         ],
       })
       .expect(201);
@@ -2138,13 +2164,29 @@ describe('FACTURA-PYME Fase 1: Backend Blindado y Suite de Estrés', () => {
     expect(carlosUpdated?.amount_cop).toBe(69000);
     expect(carlosUpdated?.tip_amount_cop).toBe(5000);
 
-    // Segundo intento de reparto debe bloquearse con 409 TIPS_ALREADY_DISTRIBUTED
+    // Sin nuevas ventas, el segundo intento no encuentra excedente pendiente.
     await request(app)
       .post('/api/reports/tips/distribute')
       .send({
         shift_id: shiftId,
         source_method: 'EFECTIVO',
-        workers: [{ worker_name: 'Carlos Mesero', role_label: 'Mesero' }],
+        workers: [
+          {
+            payout_id: prePayout.body.payout.id,
+            worker_name: 'Carlos Mesero',
+            role_label: 'Mesero',
+          },
+          {
+            payout_id: lauraPayout.body.payout.id,
+            worker_name: 'Laura Caja',
+            role_label: 'Caja',
+          },
+          {
+            payout_id: diegoPayout.body.payout.id,
+            worker_name: 'Diego Pizzero',
+            role_label: 'Pizzero',
+          },
+        ],
       })
       .expect(409);
 
@@ -2154,7 +2196,7 @@ describe('FACTURA-PYME Fase 1: Backend Blindado y Suite de Estrés', () => {
       .expect(200);
     expect(dailyRes.body.total_service_tips_cop).toBe(15000);
     expect(dailyRes.body.tip_distribution).not.toBeNull();
-    expect(dailyRes.body.total_worker_payouts_cop).toBe(64000 + 15000);
+    expect(dailyRes.body.total_worker_payouts_cop).toBe(64000 + 30000 + 40000 + 15000);
 
     const dayExcel = await request(app)
       .get(`/api/reports/export?period=DAY&shiftId=${shiftId}`)
@@ -2768,7 +2810,17 @@ describe('FACTURA-PYME Fase 1: Backend Blindado y Suite de Estrés', () => {
       })
       .expect(200);
 
-    // Pago base registrado ANTES del reparto para Trabajador 1 ($50.000)
+    // Los cargos sin pagos base no se aceptan como trabajadores del reparto.
+    await request(app)
+      .post('/api/reports/tips/distribute')
+      .send({
+        shift_id: shiftId,
+        source_method: 'EFECTIVO',
+        workers: [{ payout_id: 999, worker_name: 'Cocina', role_label: 'Cocina' }],
+      })
+      .expect(400);
+
+    // Solo Ana tiene un pago base registrado en el primer corte ($50.000).
     const baseBefore = await request(app)
       .post('/api/reports/worker-payouts')
       .send({
@@ -2790,19 +2842,17 @@ describe('FACTURA-PYME Fase 1: Backend Blindado y Suite de Estrés', () => {
             worker_name: 'Ana Mesera',
             role_label: 'Mesero',
           },
-          { worker_name: 'Bruno Pizzero', role_label: 'Pizzero' },
-          { worker_name: 'Clara Cocina', role_label: 'Cocina' },
         ],
       })
       .expect(201);
 
     expect(dist.body.distribution.total_tips_cop).toBe(10000);
-    expect(dist.body.distribution.share_per_worker_cop).toBe(3333);
-    expect(dist.body.distribution.remainder_cop).toBe(1);
+    expect(dist.body.distribution.share_per_worker_cop).toBe(10000);
+    expect(dist.body.distribution.remainder_cop).toBe(0);
     expect(dist.body.distribution.distributed_total_cop).toBe(10000);
 
-    // Pago base registrado DESPUÉS del reparto para Bruno Pizzero ($60.000) -> consolida 60000 + 3333 = 63333
-    const baseAfter = await request(app)
+    // Nuevos trabajadores registrados después del primer corte participan del excedente nuevo.
+    const brunoPayout = await request(app)
       .post('/api/reports/worker-payouts')
       .send({
         worker_name: 'Bruno Pizzero',
@@ -2811,16 +2861,84 @@ describe('FACTURA-PYME Fase 1: Backend Blindado y Suite de Estrés', () => {
         source_method: 'EFECTIVO',
       })
       .expect(201);
-    expect(baseAfter.body.payout.base_amount_cop).toBe(60000);
-    expect(baseAfter.body.payout.tip_amount_cop).toBe(3333);
-    expect(baseAfter.body.payout.amount_cop).toBe(63333);
+    const claraPayout = await request(app)
+      .post('/api/reports/worker-payouts')
+      .send({
+        worker_name: 'Clara Cocina',
+        role_label: 'Cocina',
+        amount_cop: 40000,
+        source_method: 'EFECTIVO',
+      })
+      .expect(201);
+
+    const secondOrder = await request(app)
+      .post('/api/orders')
+      .send({
+        table_number: 7,
+        idempotency_key: crypto.randomUUID(),
+        items: [{ product_id: burger.id, quantity: 1 }],
+      })
+      .expect(201);
+    await request(app)
+      .post(`/api/sessions/${secondOrder.body.session.id as number}/pay`)
+      .send({
+        idempotency_key: crypto.randomUUID(),
+        method: 'EFECTIVO',
+        amount_cop: (secondOrder.body.session.total_cop as number) + 1000,
+        service_tip_cop: 1000,
+      })
+      .expect(200);
+
+    const pendingRes = await request(app)
+      .get(`/api/reports/daily?shiftId=${shiftId}`)
+      .expect(200);
+    expect(pendingRes.body.tip_distribution.pending_tips_cop).toBe(1000);
+
+    const reapplied = await request(app)
+      .post('/api/reports/tips/distribute')
+      .send({
+        shift_id: shiftId,
+        source_method: 'EFECTIVO',
+        workers: [
+          {
+            payout_id: baseBefore.body.payout.id,
+            worker_name: 'Ana Mesera',
+            role_label: 'Mesero',
+          },
+          {
+            payout_id: brunoPayout.body.payout.id,
+            worker_name: 'Bruno Pizzero',
+            role_label: 'Pizzero',
+          },
+          {
+            payout_id: claraPayout.body.payout.id,
+            worker_name: 'Clara Cocina',
+            role_label: 'Cocina',
+          },
+        ],
+      })
+      .expect(201);
+    expect(reapplied.body.distribution.share_per_worker_cop).toBe(333);
+    expect(reapplied.body.distribution.remainder_cop).toBe(1);
+    expect(reapplied.body.distribution.distributed_total_cop).toBe(11000);
 
     const payoutsList = await request(app)
       .get(`/api/reports/worker-payouts?shiftId=${shiftId}`)
       .expect(200);
-    expect(payoutsList.body.total_base_payouts_cop).toBe(110000);
-    expect(payoutsList.body.total_tip_payouts_cop).toBe(10000);
-    expect(payoutsList.body.total_payouts_cop).toBe(120000);
+    expect(payoutsList.body.total_base_payouts_cop).toBe(150000);
+    expect(payoutsList.body.total_tip_payouts_cop).toBe(11000);
+    expect(payoutsList.body.total_payouts_cop).toBe(161000);
+    expect(payoutsList.body.payouts).toHaveLength(3);
+    expect(
+      (payoutsList.body.payouts as Array<{ worker_name: string }>).map(
+        (payout) => payout.worker_name
+      )
+    ).toEqual(expect.arrayContaining(['Ana Mesera', 'Bruno Pizzero', 'Clara Cocina']));
+    const finalReport = await request(app)
+      .get(`/api/reports/daily?shiftId=${shiftId}`)
+      .expect(200);
+    expect(finalReport.body.tip_distribution.pending_tips_cop).toBe(0);
+    expect(finalReport.body.tip_distribution.distributed_total_cop).toBe(11000);
 
     // 5. Verificar exportadores Excel (Día y Mes) con columnas Pago Base, Propina Asignada y Total Pagado
     const dayExcel = await request(app)

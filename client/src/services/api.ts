@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import type {
   AccessRole,
   AvailableReportPeriodsResponse,
@@ -771,14 +772,34 @@ export const api = {
     const filename =
       match?.[1] ?? `buona-pizza-arqueo-${params.period.toLowerCase()}.xls`;
     const blob = await response.blob();
+    if (Capacitor.isNativePlatform()) {
+      const file = new File([blob], filename, {
+        type: blob.type || 'application/vnd.ms-excel',
+      });
+      if (
+        typeof navigator.share !== 'function' ||
+        typeof navigator.canShare !== 'function' ||
+        !navigator.canShare({ files: [file] })
+      ) {
+        throw new Error(
+          'Este WebView no permite guardar el Excel. Actualiza la app o abre el reporte desde un navegador compatible.'
+        );
+      }
+      await navigator.share({ files: [file], title: filename });
+      return filename;
+    }
+
     const blobUrl = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = blobUrl;
     anchor.download = filename;
     document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    try {
+      anchor.click();
+    } finally {
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    }
     return filename;
   },
 

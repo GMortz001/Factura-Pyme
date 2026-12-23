@@ -13,6 +13,7 @@ import {
   formatCop,
   formatElapsedDuration,
 } from '../utils/format';
+import { countRegisteredWorkers } from '../utils/workerPayouts';
 import { CancelItemModal } from './CancelItemModal';
 import { CancelSessionModal } from './CancelSessionModal';
 import { CashierHistoryPanel } from './CashierHistoryPanel';
@@ -71,8 +72,29 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
   } | null>(null);
   const [loadingTipDistribution, setLoadingTipDistribution] = useState(false);
   const [tipNotice, setTipNotice] = useState<string | null>(null);
+  const [tipWorkersError, setTipWorkersError] = useState<string | null>(null);
+  const [registeredTipWorkerCount, setRegisteredTipWorkerCount] = useState<number | null>(
+    null
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const refreshTipWorkerCount = useCallback(async () => {
+    try {
+      const payouts = await api.getWorkerPayouts();
+      setRegisteredTipWorkerCount(
+        payouts.shift ? countRegisteredWorkers(payouts.payouts) : 0
+      );
+      setTipWorkersError(null);
+    } catch (err) {
+      setRegisteredTipWorkerCount(null);
+      setTipWorkersError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo verificar cuántos trabajadores están registrados.'
+      );
+    }
+  }, []);
 
   const loadOpenTables = useCallback(async () => {
     try {
@@ -108,6 +130,10 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
   }, []);
 
   useEffect(() => {
+    const initialTipRefreshId = window.setTimeout(
+      () => void refreshTipWorkerCount(),
+      0
+    );
     let active = true;
     api
       .getTables()
@@ -139,7 +165,12 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
     const poll = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       void loadOpenTables();
-    }, 4500);
+    }, 7000);
+    const tipPoll = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshTipWorkerCount();
+      }
+    }, 15000);
     const clock = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       setNowMs(Date.now());
@@ -148,16 +179,28 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
       if (document.visibilityState === 'visible') {
         setNowMs(Date.now());
         void loadOpenTables();
+        if (selectedSessionId !== null) {
+          void loadSelectedSession(selectedSessionId);
+        }
+        void refreshTipWorkerCount();
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       active = false;
+      window.clearTimeout(initialTipRefreshId);
       clearInterval(poll);
+      clearInterval(tipPoll);
       clearInterval(clock);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [loadOpenTables, onConnectionChange]);
+  }, [
+    loadOpenTables,
+    loadSelectedSession,
+    onConnectionChange,
+    refreshTipWorkerCount,
+    selectedSessionId,
+  ]);
 
   useEffect(() => {
     if (selectedSessionId === null) return;
@@ -228,21 +271,34 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
           ? currentReport
           : await api.getDailyReport({ shiftId: shift.id });
       if (report.tip_distribution) {
-        setTipNotice('Las propinas de esta jornada ya fueron repartidas.');
-        return;
+        if ((report.tip_distribution.pending_tips_cop ?? 0) <= 0) {
+          setTipNotice('No hay propinas nuevas pendientes de repartir.');
+          return;
+        }
       }
 
       const totalTipsCop = report.total_service_tips_cop ?? 0;
-      if (totalTipsCop <= 0) {
+      const pendingTipsCop = report.tip_distribution
+        ? report.tip_distribution.pending_tips_cop ?? 0
+        : totalTipsCop;
+      if (pendingTipsCop <= 0) {
         setTipNotice('Esta jornada todavía no tiene propinas para repartir.');
         return;
       }
 
       const payouts = await api.getWorkerPayouts({ shiftId: shift.id });
+      const workerCount = countRegisteredWorkers(payouts.payouts);
+      setRegisteredTipWorkerCount(workerCount);
+      if (workerCount === 0) {
+        setTipNotice(
+          'Registra al menos un pago base de trabajador antes de repartir las propinas.'
+        );
+        return;
+      }
       setTipDistribution({
         shiftId: shift.id,
         businessDate: shift.business_date,
-        totalTipsCop,
+        totalTipsCop: pendingTipsCop,
         existingPayouts: payouts.payouts,
       });
     } catch (err) {
@@ -282,7 +338,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
             }`}
           >
             <IconReceipt width={16} height={16} />
-            <span>Pagos ({openTables.length})</span>
+            <span>Cuentas abiertas ({openTables.length})</span>
           </button>
 
           <button
@@ -329,12 +385,27 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={loadingTipDistribution}
+              disabled={
+                loadingTipDistribution ||
+                registeredTipWorkerCount === null ||
+                registeredTipWorkerCount === 0
+              }
+              title={
+                registeredTipWorkerCount === 0
+                  ? 'Registra primero un pago base de trabajador en la jornada'
+                  : undefined
+              }
               onClick={() => void handleOpenTipDistribution()}
               className="inline-flex min-h-12 items-center gap-1.5 rounded-xl border border-[#1B7A56]/30 bg-[#ECF8F2] px-4 text-sm font-semibold text-[#1B7A56] hover:bg-[#DCF3E7] disabled:opacity-50"
             >
               <span>
-                {loadingTipDistribution ? 'Cargando...' : 'Repartir propinas'}
+                {loadingTipDistribution
+                  ? 'Cargando...'
+                  : registeredTipWorkerCount === null
+                    ? 'Verificando trabajadores...'
+                    : registeredTipWorkerCount === 0
+                      ? 'Sin trabajadores registrados'
+                      : 'Repartir propinas'}
               </span>
             </button>
             <button
@@ -352,6 +423,12 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
       {tipNotice && (
         <div className="rounded-xl border border-[#1B7A56]/25 bg-[#ECF8F2] p-3.5 text-sm font-semibold text-[#1B7A56]">
           {tipNotice}
+        </div>
+      )}
+
+      {tipWorkersError && (
+        <div className="rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] p-3.5 text-sm font-semibold text-[#B91C1C]">
+          No se pudo verificar el personal para repartir propinas: {tipWorkersError}
         </div>
       )}
 
@@ -709,6 +786,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
               `Propinas repartidas: ${formatCop(result.distribution.share_per_worker_cop)} por persona entre ${result.distribution.workers_count} trabajador(es).`
             );
             setTipDistribution(null);
+            void refreshTipWorkerCount();
           }}
           onClose={() => setTipDistribution(null)}
         />

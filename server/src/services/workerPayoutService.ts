@@ -513,6 +513,7 @@ export interface ShiftTipDistributionDto {
   id: number;
   shift_id: number;
   total_tips_cop: number;
+  pending_tips_cop: number;
   workers_count: number;
   share_per_worker_cop: number;
   distributed_total_cop: number;
@@ -544,13 +545,17 @@ export async function getShiftTipDistribution(
     payment_channel: string | null;
     recipients_snapshot_json: string;
     distributed_at: string;
+    current_total_tips_cop: number;
   }>(
     `SELECT id, shift_id, total_tips_cop, workers_count, share_per_worker_cop,
             distributed_total_cop, remainder_cop, source_method, payment_channel,
-            recipients_snapshot_json, distributed_at
+            recipients_snapshot_json, distributed_at,
+            (SELECT COALESCE(SUM(service_tip_cop), 0)
+             FROM table_sessions
+             WHERE status = 'PAID' AND shift_id = ?) AS current_total_tips_cop
      FROM shift_tip_distributions
      WHERE shift_id = ?`,
-    [shiftId]
+    [shiftId, shiftId]
   );
 
   if (!row) {
@@ -571,6 +576,7 @@ export async function getShiftTipDistribution(
     id: row.id,
     shift_id: row.shift_id,
     total_tips_cop: row.total_tips_cop,
+    pending_tips_cop: Math.max(0, row.current_total_tips_cop - row.distributed_total_cop),
     workers_count: row.workers_count,
     share_per_worker_cop: row.share_per_worker_cop,
     distributed_total_cop: row.distributed_total_cop,
@@ -628,20 +634,21 @@ export async function distributeShiftTipsEqually(
     explicitShiftId = input.shift_id;
   }
 
-  if (!Array.isArray(input.workers) || input.workers.length === 0 || input.workers.length > 20) {
+  if (!Array.isArray(input.workers) || input.workers.length === 0 || input.workers.length > 100) {
     throw new AppError(
       400,
       'INVALID_TIP_WORKERS',
-      'Selecciona entre 1 y 20 trabajadores para repartir las propinas.'
+      'Selecciona entre 1 y 100 trabajadores registrados para repartir las propinas.'
     );
   }
 
   const normalizedWorkers: Array<{
-    payoutId: number | null;
+    payoutId: number;
     workerName: string;
     roleLabel: string | null;
   }> = [];
 
+  const suppliedPayoutIds = new Set<number>();
   for (const raw of input.workers as TipDistributionRecipientInput[]) {
     if (!raw || typeof raw !== 'object') {
       throw new AppError(400, 'INVALID_TIP_WORKER_ENTRY', 'Trabajador inválido.');
@@ -658,19 +665,21 @@ export async function distributeShiftTipsEqually(
       typeof raw.role_label === 'string' && raw.role_label.trim().length > 0
         ? raw.role_label.trim().slice(0, 40)
         : null;
-    let payoutId: number | null = null;
-    if (raw.payout_id !== undefined && raw.payout_id !== null) {
-      if (
-        typeof raw.payout_id !== 'number' ||
-        !Number.isInteger(raw.payout_id) ||
-        raw.payout_id <= 0
-      ) {
-        throw new AppError(400, 'INVALID_PAYOUT_ID', 'payout_id debe ser un entero positivo.');
-      }
-      payoutId = raw.payout_id;
+    if (
+      typeof raw.payout_id !== 'number' ||
+      !Number.isInteger(raw.payout_id) ||
+      raw.payout_id <= 0 ||
+      suppliedPayoutIds.has(raw.payout_id)
+    ) {
+      throw new AppError(
+        400,
+        'INVALID_PAYOUT_ID',
+        'Cada trabajador debe corresponder a un pago registrado único.'
+      );
     }
+    suppliedPayoutIds.add(raw.payout_id);
 
-    normalizedWorkers.push({ payoutId, workerName: cleanName, roleLabel });
+    normalizedWorkers.push({ payoutId: raw.payout_id, workerName: cleanName, roleLabel });
   }
 
   let sourceMethod: ExpenseSourceMethod = 'EFECTIVO';
@@ -709,18 +718,38 @@ export async function distributeShiftTipsEqually(
       );
     }
 
-    const existingDist = await tx.get<{ id: number }>(
-      `SELECT id FROM shift_tip_distributions WHERE shift_id = ?`,
+    const registeredPayouts = await tx.all<WorkerPayoutRow>(
+      `SELECT ${PAYOUT_COLUMNS_SQL}
+       FROM worker_payouts
+       WHERE shift_id = ?
+         AND (amount_cop - COALESCE(tip_amount_cop, 0)) > 0
+       ORDER BY id ASC`,
       [targetShift.id]
     );
-
-    if (existingDist) {
+    const registeredWorkers = new Map<string, WorkerPayoutRow>();
+    for (const payout of registeredPayouts) {
+      const key = payout.worker_name.trim().toLocaleLowerCase();
+      if (key.length > 0 && !registeredWorkers.has(key)) {
+        registeredWorkers.set(key, payout);
+      }
+    }
+    if (registeredWorkers.size === 0) {
       throw new AppError(
-        409,
-        'TIPS_ALREADY_DISTRIBUTED',
-        'Las propinas de esta jornada ya fueron repartidas.'
+        400,
+        'NO_REGISTERED_WORKERS',
+        'Registra al menos un pago base de trabajador antes de repartir las propinas.'
       );
     }
+
+    const existingDist = await tx.get<{
+      id: number;
+      distributed_total_cop: number;
+    }>(
+      `SELECT id, distributed_total_cop
+       FROM shift_tip_distributions
+       WHERE shift_id = ?`,
+      [targetShift.id]
+    );
 
     const tipSumRow = await tx.get<{ total_tips_cop: number }>(
       `SELECT COALESCE(SUM(service_tip_cop), 0) AS total_tips_cop
@@ -739,12 +768,48 @@ export async function distributeShiftTipsEqually(
       );
     }
 
+    const priorDistributedCop = existingDist?.distributed_total_cop ?? 0;
+    const pendingTipsCop = Math.max(0, totalTipsCop - priorDistributedCop);
+    if (pendingTipsCop === 0) {
+      throw new AppError(
+        409,
+        'NO_PENDING_TIPS',
+        'No hay propinas nuevas pendientes de repartir en esta jornada.'
+      );
+    }
+
+    const requestedWorkerKeys = new Set<string>();
+    for (const worker of normalizedWorkers) {
+      const payout = registeredPayouts.find((candidate) => candidate.id === worker.payoutId);
+      const key = worker.workerName.trim().toLocaleLowerCase();
+      if (
+        !payout ||
+        key !== payout.worker_name.trim().toLocaleLowerCase() ||
+        !registeredWorkers.has(key) ||
+        requestedWorkerKeys.has(key)
+      ) {
+        throw new AppError(
+          400,
+          'UNREGISTERED_TIP_WORKER',
+          'El reparto solo puede incluir trabajadores con un pago base registrado en esta jornada.'
+        );
+      }
+      requestedWorkerKeys.add(key);
+    }
+    if (requestedWorkerKeys.size !== registeredWorkers.size) {
+      throw new AppError(
+        400,
+        'INCOMPLETE_TIP_WORKERS',
+        'Incluye a todos los trabajadores registrados para repartir las propinas.'
+      );
+    }
+
     const workersCount = normalizedWorkers.length;
     const {
       baseShareCop: sharePerWorkerCop,
       remainderAssignedCop: remainderCop,
       shares,
-    } = computeEqualTipShares(totalTipsCop, workersCount);
+    } = computeEqualTipShares(pendingTipsCop, workersCount);
     if (sharePerWorkerCop <= 0) {
       throw new AppError(
         400,
@@ -753,43 +818,44 @@ export async function distributeShiftTipsEqually(
       );
     }
 
-    // Se reparte el 100% de las propinas del turno (incluyendo residuo COP +$1 a los primeros N)
-    const distributedTotalCop = totalTipsCop;
+    const distributedTotalCop = priorDistributedCop + pendingTipsCop;
     const nowIso = new Date().toISOString();
 
-    const distInserted = await tx.get<{ id: number }>(
-      `INSERT INTO shift_tip_distributions (
-         shift_id,
-         total_tips_cop,
-         workers_count,
-         share_per_worker_cop,
-         distributed_total_cop,
-         remainder_cop,
-         source_method,
-         payment_channel,
-         recipients_snapshot_json,
-         distributed_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       RETURNING id`,
-      [
-        targetShift.id,
-        totalTipsCop,
-        workersCount,
-        sharePerWorkerCop,
-        distributedTotalCop,
-        remainderCop,
-        sourceMethod,
-        paymentChannel,
-        '[]',
-        nowIso,
-      ]
-    );
-
-    if (!distInserted) {
-      throw new AppError(500, 'TIP_DISTRIBUTION_FAILED', 'No se pudo registrar el reparto de propinas.');
+    let distId = existingDist?.id;
+    if (distId === undefined) {
+      const distInserted = await tx.get<{ id: number }>(
+        `INSERT INTO shift_tip_distributions (
+           shift_id,
+           total_tips_cop,
+           workers_count,
+           share_per_worker_cop,
+           distributed_total_cop,
+           remainder_cop,
+           source_method,
+           payment_channel,
+           recipients_snapshot_json,
+           distributed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING id`,
+        [
+          targetShift.id,
+          totalTipsCop,
+          workersCount,
+          sharePerWorkerCop,
+          distributedTotalCop,
+          remainderCop,
+          sourceMethod,
+          paymentChannel,
+          '[]',
+          nowIso,
+        ]
+      );
+      if (!distInserted) {
+        throw new AppError(500, 'TIP_DISTRIBUTION_FAILED', 'No se pudo registrar el reparto de propinas.');
+      }
+      distId = distInserted.id;
     }
 
-    const distId = distInserted.id;
     const recipientsSnapshot: TipDistributionRecipientDto[] = [];
     const updatedPayouts: WorkerPayoutRow[] = [];
     const usedPayoutIds = new Set<number>();
@@ -799,15 +865,21 @@ export async function distributeShiftTipsEqually(
       const workerShareCop = shares[idx] ?? sharePerWorkerCop;
       let existingPayout: WorkerPayoutRow | undefined;
 
-      if (worker.payoutId !== null && !usedPayoutIds.has(worker.payoutId)) {
+      if (!usedPayoutIds.has(worker.payoutId)) {
         const byId = await tx.get<WorkerPayoutRow>(
           `SELECT ${PAYOUT_COLUMNS_SQL}
            FROM worker_payouts
            WHERE id = ? AND shift_id = ?`,
           [worker.payoutId, targetShift.id]
         );
-        // Solo fusionamos en la fila existente si coincide el medio de salida (evita descuadrar efectivo en cajón)
-        if (byId && byId.source_method === sourceMethod && byId.tip_distribution_id == null) {
+        if (
+          byId &&
+          byId.source_method === sourceMethod &&
+          byId.worker_name.trim().toLocaleLowerCase() ===
+            worker.workerName.trim().toLocaleLowerCase() &&
+          (byId.amount_cop - (byId.tip_amount_cop ?? 0) > 0 ||
+            byId.tip_distribution_id === distId)
+        ) {
           existingPayout = byId;
         }
       }
@@ -819,9 +891,10 @@ export async function distributeShiftTipsEqually(
            WHERE shift_id = ?
              AND LOWER(worker_name) = LOWER(?)
              AND source_method = ?
-             AND tip_distribution_id IS NULL
-           ORDER BY id ASC`,
-          [targetShift.id, worker.workerName, sourceMethod]
+             AND ((amount_cop - COALESCE(tip_amount_cop, 0)) > 0
+                  OR tip_distribution_id = ?)
+           ORDER BY CASE WHEN tip_distribution_id = ? THEN 0 ELSE 1 END, id ASC`,
+          [targetShift.id, worker.workerName, sourceMethod, distId, distId]
         );
         existingPayout = candidates.find((c) => !usedPayoutIds.has(c.id));
       }
@@ -901,9 +974,28 @@ export async function distributeShiftTipsEqually(
 
     await tx.run(
       `UPDATE shift_tip_distributions
-       SET recipients_snapshot_json = ?
+       SET total_tips_cop = ?,
+           workers_count = ?,
+           share_per_worker_cop = ?,
+           distributed_total_cop = ?,
+           remainder_cop = ?,
+           source_method = ?,
+           payment_channel = ?,
+           recipients_snapshot_json = ?,
+           distributed_at = ?
        WHERE id = ?`,
-      [JSON.stringify(recipientsSnapshot), distId]
+      [
+        totalTipsCop,
+        workersCount,
+        sharePerWorkerCop,
+        distributedTotalCop,
+        remainderCop,
+        sourceMethod,
+        paymentChannel,
+        JSON.stringify(recipientsSnapshot),
+        nowIso,
+        distId,
+      ]
     );
 
     return {
@@ -911,6 +1003,7 @@ export async function distributeShiftTipsEqually(
         id: distId,
         shift_id: targetShift.id,
         total_tips_cop: totalTipsCop,
+        pending_tips_cop: 0,
         workers_count: workersCount,
         share_per_worker_cop: sharePerWorkerCop,
         distributed_total_cop: distributedTotalCop,

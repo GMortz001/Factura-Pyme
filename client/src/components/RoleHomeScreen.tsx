@@ -33,6 +33,7 @@ interface RoleCardConfig {
   title: string;
   scope: string;
   icon: ReactNode;
+  requiresPin: boolean;
 }
 
 const STAFF_CARDS: readonly RoleCardConfig[] = [
@@ -41,24 +42,28 @@ const STAFF_CARDS: readonly RoleCardConfig[] = [
     title: 'Mesero',
     scope: 'Mesas, pedidos y entregas.',
     icon: <IconUtensils width={28} height={28} />,
+    requiresPin: true,
   },
   {
     role: 'CAJERO',
     title: 'Caja',
     scope: 'Cobros, arqueo y control.',
     icon: <IconReceipt width={28} height={28} />,
+    requiresPin: true,
   },
   {
     role: 'PIZZERIA',
     title: 'Pizzería',
-    scope: 'Horno, pizzas y comandas.',
+    scope: 'Horno, pizzas y comandas · sin PIN.',
     icon: <IconPizza width={28} height={28} />,
+    requiresPin: false,
   },
   {
     role: 'COCINA',
     title: 'Cocina',
-    scope: 'Platos calientes y bebidas.',
+    scope: 'Platos calientes y bebidas · sin PIN.',
     icon: <IconFlame width={28} height={28} />,
+    requiresPin: false,
   },
 ];
 
@@ -216,7 +221,7 @@ export function RoleHomeScreen({
                     Selecciona tu estación
                   </h2>
                   <p className="text-xs font-medium text-[#6B7280] sm:text-sm">
-                    Cada puesto accede con su PIN a sus herramientas de turno
+                    Caja y Mesero usan PIN; Cocina y Pizzería son estaciones fijas
                   </p>
                 </div>
               </div>
@@ -234,9 +239,15 @@ export function RoleHomeScreen({
                         {card.icon}
                       </div>
 
-                      <span className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#E5E7EB] bg-[#F3F4F6] text-[#6B7280] transition group-hover:bg-white group-hover:text-[#111827]">
-                        <IconLock width={14} height={14} />
-                      </span>
+                      {card.requiresPin ? (
+                        <span className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#E5E7EB] bg-[#F3F4F6] text-[#6B7280] transition group-hover:bg-white group-hover:text-[#111827]">
+                          <IconLock width={14} height={14} />
+                        </span>
+                      ) : (
+                        <span className="rounded-full border border-[#1B7A56]/25 bg-[#ECF8F2] px-3 py-1 text-[10px] font-bold uppercase text-[#1B7A56]">
+                          Acceso directo
+                        </span>
+                      )}
                     </div>
 
                     <div className="mt-5 flex items-end justify-between gap-3">

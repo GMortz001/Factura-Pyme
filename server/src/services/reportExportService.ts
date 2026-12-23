@@ -689,9 +689,15 @@ async function buildDayExport(
     { value: report.total_service_tips_cop, styleId: 'Currency' },
   ]);
   const tipDistText = report.tip_distribution
-    ? report.tip_distribution.remainder_cop > 0
-      ? `Repartidas: $${report.tip_distribution.distributed_total_cop.toLocaleString('es-CO')} (base $${report.tip_distribution.share_per_worker_cop.toLocaleString('es-CO')} × ${report.tip_distribution.workers_count} + residuo $${report.tip_distribution.remainder_cop.toLocaleString('es-CO')})`
-      : `Repartidas: $${report.tip_distribution.distributed_total_cop.toLocaleString('es-CO')} ($${report.tip_distribution.share_per_worker_cop.toLocaleString('es-CO')} × ${report.tip_distribution.workers_count} trabajadores)`
+    ? [
+        `Repartidas: $${report.tip_distribution.distributed_total_cop.toLocaleString('es-CO')}`,
+        report.tip_distribution.remainder_cop > 0
+          ? `último corte: $${report.tip_distribution.share_per_worker_cop.toLocaleString('es-CO')} × ${report.tip_distribution.workers_count} + residuo $${report.tip_distribution.remainder_cop.toLocaleString('es-CO')}`
+          : `último corte: $${report.tip_distribution.share_per_worker_cop.toLocaleString('es-CO')} × ${report.tip_distribution.workers_count} trabajadores`,
+        ...(report.tip_distribution.pending_tips_cop > 0
+          ? [`Pendiente de reaplicar: $${report.tip_distribution.pending_tips_cop.toLocaleString('es-CO')}`]
+          : []),
+      ].join(' · ')
     : report.total_service_tips_cop > 0
       ? 'Pendiente de repartir'
       : 'N/A';

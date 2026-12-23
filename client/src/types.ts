@@ -587,6 +587,7 @@ export interface ShiftTipDistribution {
   id: number;
   shift_id: number;
   total_tips_cop: number;
+  pending_tips_cop: number;
   workers_count: number;
   share_per_worker_cop: number;
   distributed_total_cop: number;

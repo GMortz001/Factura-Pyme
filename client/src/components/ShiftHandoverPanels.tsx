@@ -303,6 +303,8 @@ interface ShiftCloseReconciliationPanelProps {
   openingCoinsCop: number;
   totalServiceTipsCop?: number;
   tipDistribution?: ShiftTipDistribution | null;
+  tipWorkersCount?: number | null;
+  tipDistributionBusy?: boolean;
   onOpenTipDistribution?: () => void;
   busy: boolean;
   onCancel: () => void;
@@ -322,6 +324,8 @@ export function ShiftCloseReconciliationPanel({
   openingCoinsCop,
   totalServiceTipsCop = 0,
   tipDistribution = null,
+  tipWorkersCount = null,
+  tipDistributionBusy = false,
   onOpenTipDistribution,
   busy,
   onCancel,
@@ -352,6 +356,9 @@ export function ShiftCloseReconciliationPanel({
   const closingVarianceCop = countedCashCop - expectedCashInDrawerCop;
   const baseExceedsCounted = closingBaseCop > countedCashCop;
   const cashToWithdrawCop = Math.max(0, countedCashCop - closingBaseCop);
+  const pendingTipsCop = tipDistribution
+    ? tipDistribution.pending_tips_cop
+    : totalServiceTipsCop;
 
   const canClose =
     !busy && openSessionsCount === 0 && !baseExceedsCounted;
@@ -393,17 +400,30 @@ export function ShiftCloseReconciliationPanel({
             </span>
             <span className="block font-medium text-[#6B7280] tabular-nums">
               {tipDistribution
-                ? `Ya repartidas: ${formatCop(tipDistribution.share_per_worker_cop)} c/u entre ${tipDistribution.workers_count} trabajador(es)`
+                ? `Repartidas: ${formatCop(tipDistribution.distributed_total_cop)} · Pendientes: ${formatCop(pendingTipsCop)}`
                 : 'Aún pendientes de repartir antes o después de cerrar el turno.'}
             </span>
           </div>
-          {!tipDistribution && onOpenTipDistribution && (
+          {pendingTipsCop > 0 && onOpenTipDistribution && (
             <button
               type="button"
+              disabled={
+                tipDistributionBusy ||
+                tipWorkersCount === null ||
+                tipWorkersCount === 0
+              }
               onClick={onOpenTipDistribution}
-              className="min-h-10 rounded-xl bg-[#1E7E5A] px-3.5 text-xs font-bold text-white hover:bg-[#166246]"
+              className="min-h-10 rounded-xl bg-[#1E7E5A] px-3.5 text-xs font-bold text-white hover:bg-[#166246] disabled:cursor-not-allowed disabled:bg-[#E5E7EB] disabled:text-[#9CA3AF]"
             >
-              Repartir propinas en partes iguales
+              {tipDistributionBusy
+                ? 'Cargando...'
+                : tipWorkersCount === 0
+                  ? 'Sin trabajadores registrados'
+                  : tipWorkersCount === null
+                    ? 'Verificando trabajadores...'
+                    : tipDistribution
+                      ? 'Reaplicar excedente'
+                      : 'Repartir propinas en partes iguales'}
             </button>
           )}
         </div>

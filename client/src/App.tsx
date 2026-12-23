@@ -190,6 +190,16 @@ export function App() {
       setShowManagerLogin(true);
       return;
     }
+    if (role === 'COCINA' || role === 'PIZZERIA') {
+      setPendingPinRole(null);
+      setLoggedInSectionRole(role);
+      setSectionToken(null);
+      setSectionSessionToken(null);
+      setActiveAccessRole(role);
+      saveStoredSectionSession(null);
+      setActiveView(role);
+      return;
+    }
     setPendingPinRole(role);
   }
 

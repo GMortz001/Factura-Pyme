@@ -9,7 +9,8 @@ import {
   type WorkerPayoutRecord,
 } from '../types';
 import { formatCop } from '../utils/format';
-import { IconCheck, IconPlus, IconX } from './Icons';
+import { getWorkerPayoutBaseAmount } from '../utils/workerPayouts';
+import { IconX } from './Icons';
 
 interface TipDistributionModalProps {
   shiftId: number;
@@ -21,20 +22,12 @@ interface TipDistributionModalProps {
 }
 
 interface WorkerDraftRow {
-  localId: string;
-  selected: boolean;
-  payoutId?: number;
+  payoutId: number;
   workerName: string;
   roleLabel: string;
+  baseAmountCop: number;
+  shareCop: number;
 }
-
-const ROLE_PRESETS: readonly string[] = [
-  'Mesero',
-  'Caja',
-  'Pizzero',
-  'Cocina',
-  'Domiciliario',
-];
 
 export function TipDistributionModal({
   shiftId,
@@ -46,81 +39,49 @@ export function TipDistributionModal({
 }: TipDistributionModalProps) {
   useBackHandler(true, onClose);
 
-  const [workers, setWorkers] = useState<WorkerDraftRow[]>(() =>
-    existingPayouts
-      .filter((p): p is WorkerPayoutRecord => Boolean(p) && p.worker_name.trim().length > 0)
-      .map((p) => ({
-        localId: `payout-${p.id}`,
-        selected: true,
-        payoutId: p.id,
-        workerName: p.worker_name,
-        roleLabel: p.role_label ?? 'Personal',
-      }))
-  );
-  const [newName, setNewName] = useState('');
-  const [newRole, setNewRole] = useState('Mesero');
+  const workers = useMemo(() => {
+    const byName = new Map<string, Omit<WorkerDraftRow, 'shareCop'>>();
+    for (const payout of existingPayouts) {
+      const baseAmountCop = getWorkerPayoutBaseAmount(payout);
+      const workerName = payout.worker_name.trim();
+      if (baseAmountCop <= 0 || workerName.length < 2) continue;
+
+      const key = workerName.toLocaleLowerCase();
+      const current = byName.get(key);
+      if (current) {
+        current.baseAmountCop += baseAmountCop;
+      } else {
+        byName.set(key, {
+          payoutId: payout.id,
+          workerName,
+          roleLabel: payout.role_label ?? 'Personal',
+          baseAmountCop,
+        });
+      }
+    }
+
+    const registered = Array.from(byName.values());
+    const sharePerWorkerCop =
+      registered.length > 0 ? Math.floor(totalTipsCop / registered.length) : 0;
+    const remainderCop =
+      registered.length > 0
+        ? totalTipsCop - sharePerWorkerCop * registered.length
+        : 0;
+    return registered.map((worker, index) => ({
+      ...worker,
+      shareCop: sharePerWorkerCop + (index < remainderCop ? 1 : 0),
+    }));
+  }, [existingPayouts, totalTipsCop]);
   const [sourceMethod, setSourceMethod] = useState<ExpenseSourceMethod>('EFECTIVO');
   const [paymentChannel, setPaymentChannel] = useState<DigitalPaymentChannel | ''>('Nequi');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const selectedWorkers = useMemo(
-    () =>
-      workers.filter(
-        (w) => w.selected && w.workerName.trim().length >= 2
-      ),
-    [workers]
-  );
-
-  const workersCount = selectedWorkers.length;
+  const workersCount = workers.length;
   const sharePerWorkerCop =
     workersCount > 0 ? Math.floor(totalTipsCop / workersCount) : 0;
   const remainderCop =
     workersCount > 0 ? Math.max(0, totalTipsCop - sharePerWorkerCop * workersCount) : 0;
-  const selectedShareByLocalId = useMemo(() => {
-    const map = new Map<string, number>();
-    selectedWorkers.forEach((w, idx) => {
-      map.set(w.localId, sharePerWorkerCop + (idx < remainderCop ? 1 : 0));
-    });
-    return map;
-  }, [selectedWorkers, sharePerWorkerCop, remainderCop]);
-
-  function handleAddWorker(): void {
-    const clean = newName.trim();
-    if (clean.length < 2) return;
-    setErrorMsg(null);
-    setWorkers((prev) => [
-      ...prev,
-      {
-        localId: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        selected: true,
-        workerName: clean,
-        roleLabel: newRole,
-      },
-    ]);
-    setNewName('');
-  }
-
-  function handleLoadBaseFourRoles(): void {
-    setErrorMsg(null);
-    setWorkers([
-      { localId: 'base-mesero', selected: true, workerName: 'Mesero', roleLabel: 'Mesero' },
-      { localId: 'base-caja', selected: true, workerName: 'Caja', roleLabel: 'Caja' },
-      { localId: 'base-pizzero', selected: true, workerName: 'Pizzero', roleLabel: 'Pizzero' },
-      { localId: 'base-cocina', selected: true, workerName: 'Cocina', roleLabel: 'Cocina' },
-    ]);
-  }
-
-  function handleToggleWorker(localId: string): void {
-    setWorkers((prev) =>
-      prev.map((w) => (w.localId === localId ? { ...w, selected: !w.selected } : w))
-    );
-  }
-
-  function handleRemoveWorker(localId: string): void {
-    setWorkers((prev) => prev.filter((w) => w.localId !== localId));
-  }
-
   async function handleConfirm(): Promise<void> {
     if (workersCount === 0 || sharePerWorkerCop <= 0 || submitting) return;
     setSubmitting(true);
@@ -128,8 +89,8 @@ export function TipDistributionModal({
     try {
       const result = await api.distributeTips({
         shift_id: shiftId,
-        workers: selectedWorkers.map((w) => ({
-          ...(w.payoutId ? { payout_id: w.payoutId } : {}),
+        workers: workers.map((w) => ({
+          payout_id: w.payoutId,
           worker_name: w.workerName.trim(),
           role_label: w.roleLabel.trim() || undefined,
         })),
@@ -184,7 +145,7 @@ export function TipDistributionModal({
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
             <div className="rounded-2xl border border-[#E5E7EB] bg-[#F3F4F6] p-3">
               <span className="block text-[11px] font-bold uppercase text-[#6B7280]">
-                Total propinas
+                Excedente pendiente
               </span>
               <span className="mt-0.5 block text-lg font-extrabold text-[#111827] tabular-nums">
                 {formatCop(totalTipsCop)}
@@ -217,136 +178,45 @@ export function TipDistributionModal({
             </p>
           )}
 
-          {/* Lista de trabajadores del turno */}
+          {/* Solo participan trabajadores con pago base registrado */}
           <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-[#6B7280]">
-                Trabajadores participantes
-              </span>
-              {workers.length === 0 && (
-                <button
-                  type="button"
-                  onClick={handleLoadBaseFourRoles}
-                  className="rounded-lg border border-[#E5E7EB] bg-[#F3F4F6] px-2.5 py-1 text-xs font-bold text-[#111827] hover:bg-[#E5E7EB]"
-                >
-                  Cargar 4 cargos base del turno
-                </button>
-              )}
-            </div>
+            <span className="text-xs font-bold uppercase tracking-wider text-[#6B7280]">
+              Trabajadores con pago base
+            </span>
 
             {workers.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-[#E5E7EB] bg-[#F3F4F6] p-5 text-center text-xs font-semibold text-[#6B7280]">
-                No hay pagos registrados aún. Agrega abajo los trabajadores que recibirán
-                su parte de la propina.
+                No hay trabajadores registrados con un pago base en esta jornada. Registra
+                sus pagos antes de repartir las propinas.
               </div>
             ) : (
               <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
                 {workers.map((w) => (
                   <div
-                    key={w.localId}
-                    className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 transition ${
-                      w.selected
-                        ? 'border-[#1B7A56]/35 bg-[#ECF8F2]/60'
-                        : 'border-[#E5E7EB] bg-[#F3F4F6] opacity-70'
-                    }`}
+                    key={w.payoutId}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#1B7A56]/35 bg-[#ECF8F2]/60 p-2.5"
                   >
-                    <button
-                      type="button"
-                      onClick={() => handleToggleWorker(w.localId)}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                    >
-                      <span
-                        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
-                          w.selected
-                            ? 'border-[#1B7A56] bg-[#1B7A56] text-white'
-                            : 'border-[#D1D5DB] bg-white'
-                        }`}
-                      >
-                        {w.selected && <IconCheck width={12} height={12} />}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-[#111827]">
-                          {w.workerName}
-                        </p>
-                        <p className="text-[11px] font-semibold text-[#6B7280]">
-                          {w.roleLabel}
-                          {w.payoutId ? ' · Suma a su pago del turno' : ' · Nuevo registro'}
-                        </p>
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-2">
-                      {w.selected && sharePerWorkerCop > 0 && (
-                        <span className="text-xs font-extrabold text-[#1B7A56] tabular-nums">
-                          +{formatCop(selectedShareByLocalId.get(w.localId) ?? sharePerWorkerCop)}
-                        </span>
-                      )}
-                      {!w.payoutId && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveWorker(w.localId)}
-                          aria-label="Quitar trabajador"
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] bg-white text-[#6B7280] hover:text-[#B91C1C]"
-                        >
-                          <IconX width={13} height={13} />
-                        </button>
-                      )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold text-[#111827]">
+                        {w.workerName}
+                      </p>
+                      <p className="text-[11px] font-semibold text-[#6B7280]">
+                        {w.roleLabel} · Base {formatCop(w.baseAmountCop)}
+                      </p>
                     </div>
+                    <span className="text-xs font-extrabold text-[#1B7A56] tabular-nums">
+                      +{formatCop(w.shareCop)}
+                    </span>
                   </div>
                 ))}
               </div>
             )}
-
-            {/* Agregar trabajador manualmente */}
-            <div className="space-y-2 rounded-2xl border border-[#E5E7EB] bg-[#F3F4F6] p-3">
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  type="text"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleAddWorker();
-                    }
-                  }}
-                  placeholder="Agregar trabajador (ej: Juan David)..."
-                  maxLength={80}
-                  className="min-h-11 flex-1 rounded-xl border border-[#E5E7EB] bg-white px-3 text-sm font-medium text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#111827] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={newName.trim().length < 2}
-                  onClick={handleAddWorker}
-                  className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-xl bg-[#111827] px-3.5 text-xs font-bold text-white hover:bg-[#1F2937] disabled:bg-[#E5E7EB] disabled:text-[#9CA3AF]"
-                >
-                  <IconPlus width={14} height={14} />
-                  <span>Agregar</span>
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {ROLE_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setNewRole(preset)}
-                    className={`rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
-                      newRole === preset
-                        ? 'border-[#111827] bg-[#111827] text-white'
-                        : 'border-[#E5E7EB] bg-white text-[#6B7280] hover:text-[#111827]'
-                    }`}
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
 
-          {/* Medio de pago si se crean filas nuevas de pago de propina */}
+          {/* Medio por el que se entrega el excedente */}
           <div className="space-y-2">
             <span className="block text-xs font-bold uppercase tracking-wider text-[#6B7280]">
-              Origen de entrega para registros nuevos
+              Medio de entrega del excedente
             </span>
             <div className="grid grid-cols-2 gap-2">
               <button

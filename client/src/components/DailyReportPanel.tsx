@@ -31,6 +31,7 @@ import {
 } from './ShiftHandoverPanels';
 import { TipDistributionModal } from './TipDistributionModal';
 import { WorkerPayoutsPanel } from './WorkerPayoutsPanel';
+import { countRegisteredWorkers } from '../utils/workerPayouts';
 
 const UNIFIED_GROUP_LABELS: Record<
   UnifiedPaymentGroup,
@@ -77,6 +78,9 @@ export function DailyReportPanel() {
   const [showWorkerPayoutsSection, setShowWorkerPayoutsSection] = useState(false);
   const [showTipDistributionModal, setShowTipDistributionModal] = useState(false);
   const [shiftPayoutsForTips, setShiftPayoutsForTips] = useState<WorkerPayoutRecord[]>([]);
+  const [registeredTipWorkerCount, setRegisteredTipWorkerCount] = useState<number | null>(
+    null
+  );
   const [loadingTipPayouts, setLoadingTipPayouts] = useState(false);
   const [savingBase, setSavingBase] = useState(false);
 
@@ -89,8 +93,8 @@ export function DailyReportPanel() {
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
 
   const loadData = useCallback(
-    async (opts?: { date?: string; shiftId?: number | null }) => {
-      setLoading(true);
+    async (opts?: { date?: string; shiftId?: number | null; silent?: boolean }) => {
+      if (!opts?.silent) setLoading(true);
       try {
         const query: { date?: string; shiftId?: number } = {};
         if (opts?.shiftId) {
@@ -102,9 +106,11 @@ export function DailyReportPanel() {
         const [reportData, shiftsData, periodsData] = await Promise.all([
           api.getDailyReport(query),
           api.getShifts(),
-          api
-            .getReportPeriods()
-            .catch((): AvailableReportPeriodsResponse => ({ months: [], weeks: [] })),
+          opts?.silent
+            ? Promise.resolve(null)
+            : api
+                .getReportPeriods()
+                .catch((): AvailableReportPeriodsResponse => ({ months: [], weeks: [] })),
         ]);
 
         setReport(reportData);
@@ -113,10 +119,12 @@ export function DailyReportPanel() {
             ? shiftsData.shifts.filter((sh): sh is ShiftSummary => Boolean(sh))
             : []
         );
-        setReportPeriods({
-          months: Array.isArray(periodsData?.months) ? periodsData.months : [],
-          weeks: Array.isArray(periodsData?.weeks) ? periodsData.weeks : [],
-        });
+        if (periodsData) {
+          setReportPeriods({
+            months: Array.isArray(periodsData.months) ? periodsData.months : [],
+            weeks: Array.isArray(periodsData.weeks) ? periodsData.weeks : [],
+          });
+        }
         setInheritedBase(
           shiftsData?.inherited_base ?? reportData?.inherited_base ?? null
         );
@@ -128,7 +136,7 @@ export function DailyReportPanel() {
           err instanceof Error ? err.message : 'No se pudo cargar el arqueo.'
         );
       } finally {
-        setLoading(false);
+        if (!opts?.silent) setLoading(false);
       }
     },
     []
@@ -415,7 +423,7 @@ export function DailyReportPanel() {
             }
           : {}),
       });
-      setStatusNotice(`Excel descargado: ${filename}`);
+      setStatusNotice(`Excel listo para guardar: ${filename}`);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'No se pudo exportar el archivo Excel.'
@@ -430,12 +438,30 @@ export function DailyReportPanel() {
     setLoadingTipPayouts(true);
     setErrorMsg(null);
     try {
-      const payoutsRes = await api.getWorkerPayouts({ shiftId: targetShiftId });
-      setShiftPayoutsForTips(
-        Array.isArray(payoutsRes?.payouts)
-          ? payoutsRes.payouts.filter((p): p is WorkerPayoutRecord => Boolean(p))
-          : []
-      );
+      const [reportData, payoutsRes] = await Promise.all([
+        api.getDailyReport({ shiftId: targetShiftId }),
+        api.getWorkerPayouts({ shiftId: targetShiftId }),
+      ]);
+      setReport(reportData);
+      const payouts = Array.isArray(payoutsRes?.payouts)
+        ? payoutsRes.payouts.filter((p): p is WorkerPayoutRecord => Boolean(p))
+        : [];
+      const workerCount = countRegisteredWorkers(payouts);
+      setShiftPayoutsForTips(payouts);
+      setRegisteredTipWorkerCount(workerCount);
+      if (workerCount === 0) {
+        setStatusNotice(
+          'Registra al menos un pago base de trabajador antes de repartir las propinas.'
+        );
+        return;
+      }
+      const pendingTipsCop = reportData.tip_distribution
+        ? reportData.tip_distribution.pending_tips_cop
+        : reportData.total_service_tips_cop ?? 0;
+      if (pendingTipsCop <= 0) {
+        setStatusNotice('No hay propinas nuevas pendientes de repartir.');
+        return;
+      }
       setShowTipDistributionModal(true);
     } catch (err) {
       setErrorMsg(
@@ -469,6 +495,106 @@ export function DailyReportPanel() {
 
   const activeShift = report?.active_shift ?? null;
   const viewingShift = report?.shift ?? null;
+  const viewingShiftId = viewingShift?.id ?? null;
+
+  const refreshTipWorkers = useCallback(async (shiftId: number) => {
+    try {
+      const payoutsRes = await api.getWorkerPayouts({ shiftId });
+      const payouts = Array.isArray(payoutsRes?.payouts)
+        ? payoutsRes.payouts.filter((p): p is WorkerPayoutRecord => Boolean(p))
+        : [];
+      setShiftPayoutsForTips(payouts);
+      setRegisteredTipWorkerCount(countRegisteredWorkers(payouts));
+    } catch (err) {
+      setRegisteredTipWorkerCount(null);
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No se pudieron verificar los trabajadores registrados.'
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    if (viewingShiftId === null) {
+      const emptyShiftResetId = window.setTimeout(() => {
+        setShiftPayoutsForTips([]);
+        setRegisteredTipWorkerCount(0);
+      }, 0);
+      return () => window.clearTimeout(emptyShiftResetId);
+    }
+
+    let active = true;
+    let refreshing = false;
+    const resetWorkerCountId = window.setTimeout(
+      () => setRegisteredTipWorkerCount(null),
+      0
+    );
+    const refresh = async (): Promise<void> => {
+      if (refreshing || document.visibilityState !== 'visible') return;
+      refreshing = true;
+      try {
+        const payoutsRes = await api.getWorkerPayouts({ shiftId: viewingShiftId });
+        if (!active) return;
+        const payouts = Array.isArray(payoutsRes?.payouts)
+          ? payoutsRes.payouts.filter((p): p is WorkerPayoutRecord => Boolean(p))
+          : [];
+        setShiftPayoutsForTips(payouts);
+        setRegisteredTipWorkerCount(countRegisteredWorkers(payouts));
+      } catch (err) {
+        if (active) {
+          setRegisteredTipWorkerCount(null);
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : 'No se pudieron verificar los trabajadores registrados.'
+          );
+        }
+      } finally {
+        refreshing = false;
+      }
+    };
+
+    void refresh();
+    const intervalId = window.setInterval(() => void refresh(), 15000);
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      active = false;
+      window.clearTimeout(resetWorkerCountId);
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [viewingShiftId]);
+
+  useEffect(() => {
+    let refreshing = false;
+    const refresh = async (): Promise<void> => {
+      if (refreshing || document.visibilityState !== 'visible') return;
+      refreshing = true;
+      try {
+        await loadData({
+          ...(selectedShiftId ? { shiftId: selectedShiftId } : {}),
+          ...(!selectedShiftId && selectedDate ? { date: selectedDate } : {}),
+          silent: true,
+        });
+      } finally {
+        refreshing = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => void refresh(), 15000);
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [loadData, selectedDate, selectedShiftId]);
 
   return (
     <div className="space-y-4">
@@ -673,6 +799,8 @@ export function DailyReportPanel() {
             tipDistribution={
               selectedShiftId === activeShift.id ? (report?.tip_distribution ?? null) : null
             }
+            tipWorkersCount={registeredTipWorkerCount}
+            tipDistributionBusy={loadingTipPayouts}
             onOpenTipDistribution={() => void handleOpenTipDistribution(activeShift.id)}
             busy={shiftBusy}
             onCancel={() => setShowCloseForm(false)}
@@ -691,11 +819,12 @@ export function DailyReportPanel() {
       {/* Panel integrado de Gastos Hormiga dentro de Arqueo diario */}
       {showExpensesSection && (
         <CashExpensesPanel
-          onChanged={() =>
+          onChanged={() => {
             void loadData(
               selectedShiftId ? { shiftId: selectedShiftId } : { date: selectedDate }
-            )
-          }
+            );
+            if (selectedShiftId) void refreshTipWorkers(selectedShiftId);
+          }}
         />
       )}
 
@@ -705,11 +834,12 @@ export function DailyReportPanel() {
           shiftId={selectedShiftId}
           date={selectedDate}
           defaultExitTime={extractBogotaHhMm(viewingShift?.closed_at) ?? '00:00'}
-          onChanged={() =>
+          onChanged={() => {
             void loadData(
               selectedShiftId ? { shiftId: selectedShiftId } : { date: selectedDate }
-            )
-          }
+            );
+            if (selectedShiftId) void refreshTipWorkers(selectedShiftId);
+          }}
         />
       )}
 
@@ -799,21 +929,53 @@ export function DailyReportPanel() {
                 <p className="mt-1 text-2xl font-bold text-[#111827] tabular-nums">
                   {formatCop(report.total_service_tips_cop ?? 0)}
                 </p>
-                {report.tip_distribution ? (
+                {report.tip_distribution && (
                   <p className="mt-1 text-[11px] font-bold text-[#1B7A56] tabular-nums">
-                    Repartidas: {formatCop(report.tip_distribution.share_per_worker_cop)} c/u ×{' '}
-                    {report.tip_distribution.workers_count} trab.
+                    Repartidas: {formatCop(report.tip_distribution.distributed_total_cop)}
+                    {report.tip_distribution.pending_tips_cop > 0
+                      ? ` · Pendiente: ${formatCop(report.tip_distribution.pending_tips_cop)}`
+                      : ''}
                   </p>
-                ) : (report.total_service_tips_cop ?? 0) > 0 && viewingShift ? (
+                )}
+                {!report.tip_distribution && (report.total_service_tips_cop ?? 0) > 0 && viewingShift ? (
                   <button
                     type="button"
-                    disabled={loadingTipPayouts}
+                    disabled={
+                      loadingTipPayouts ||
+                      registeredTipWorkerCount === null ||
+                      registeredTipWorkerCount === 0
+                    }
                     onClick={() => void handleOpenTipDistribution(viewingShift.id)}
                     className="mt-2 min-h-9 rounded-lg bg-[#1E7E5A] px-3 text-[11px] font-bold text-white hover:bg-[#166246] disabled:opacity-50"
                   >
                     {loadingTipPayouts
                       ? 'Cargando...'
-                      : 'Repartir propinas en partes iguales'}
+                      : registeredTipWorkerCount === null
+                        ? 'Verificando trabajadores...'
+                        : registeredTipWorkerCount === 0
+                          ? 'Sin trabajadores registrados'
+                          : 'Repartir propinas en partes iguales'}
+                  </button>
+                ) : report.tip_distribution &&
+                  report.tip_distribution.pending_tips_cop > 0 &&
+                  viewingShift ? (
+                  <button
+                    type="button"
+                    disabled={
+                      loadingTipPayouts ||
+                      registeredTipWorkerCount === null ||
+                      registeredTipWorkerCount === 0
+                    }
+                    onClick={() => void handleOpenTipDistribution(viewingShift.id)}
+                    className="mt-2 min-h-9 rounded-lg bg-[#1E7E5A] px-3 text-[11px] font-bold text-white hover:bg-[#166246] disabled:opacity-50"
+                  >
+                    {loadingTipPayouts
+                      ? 'Cargando...'
+                      : registeredTipWorkerCount === null
+                        ? 'Verificando trabajadores...'
+                        : registeredTipWorkerCount === 0
+                          ? 'Sin trabajadores registrados'
+                          : 'Reaplicar excedente pendiente'}
                   </button>
                 ) : (
                   <p className="mt-0.5 text-xs font-medium text-[#6B7280]">
@@ -1201,7 +1363,11 @@ export function DailyReportPanel() {
         <TipDistributionModal
           shiftId={viewingShift.id}
           businessDate={viewingShift.business_date}
-          totalTipsCop={report?.total_service_tips_cop ?? 0}
+          totalTipsCop={
+            report?.tip_distribution
+              ? report.tip_distribution.pending_tips_cop
+              : report?.total_service_tips_cop ?? 0
+          }
           existingPayouts={shiftPayoutsForTips}
           onDistributed={(res) => {
             setStatusNotice(

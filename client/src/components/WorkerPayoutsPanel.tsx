@@ -88,31 +88,20 @@ export function WorkerPayoutsPanel({
   }, [shiftId, date]);
 
   useEffect(() => {
-    let active = true;
-    const query = shiftId ? { shiftId } : date ? { date } : undefined;
-    api
-      .getWorkerPayouts(query)
-      .then((res) => {
-        if (!active) return;
-        setData(res);
-        setErrorMsg(null);
-      })
-      .catch((err: unknown) => {
-        if (!active) return;
-        setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : 'No se pudieron cargar los pagos a trabajadores.'
-        );
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
-    return () => {
-      active = false;
+    const initialLoadId = window.setTimeout(() => void loadPayouts(), 0);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadPayouts();
+    }, 15000);
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') void loadPayouts();
     };
-  }, [shiftId, date]);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearTimeout(initialLoadId);
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [loadPayouts]);
 
   // Hora de salida por defecto: cierre real del turno si ya cerró, o cierre estándar (12:00 a. m.)
   const shiftCloseHhMm = extractBogotaHhMm(data?.shift?.closed_at);
@@ -478,7 +467,7 @@ export function WorkerPayoutsPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] pb-3">
           <div>
             <h3 className="text-base font-bold text-[#111827]">
-              Pagos a trabajadores
+              Pagos a trabajadores ({data?.payouts.length ?? 0})
               {data?.shift ? ` · ${data.shift.business_date}` : ''}
             </h3>
             <p className="text-xs font-medium text-[#6B7280]">

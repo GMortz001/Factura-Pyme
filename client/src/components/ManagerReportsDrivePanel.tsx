@@ -75,6 +75,38 @@ export function ManagerReportsDrivePanel() {
     };
   }, []);
 
+  useEffect(() => {
+    let refreshing = false;
+    const refreshReport = async (): Promise<void> => {
+      if (refreshing || document.visibilityState !== 'visible') return;
+      refreshing = true;
+      try {
+        const rep = await api.getDailyReport(
+          selectedDate ? { date: selectedDate } : undefined
+        );
+        setReport(rep);
+        setSelectedDate(rep.date);
+        setErrorMsg(null);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'No se pudo actualizar el reporte.'
+        );
+      } finally {
+        refreshing = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => void refreshReport(), 15000);
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') void refreshReport();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [selectedDate]);
+
   const availableWeeks = useMemo<ReportWeekOption[]>(
     () => periods?.weeks ?? [],
     [periods]
@@ -114,7 +146,7 @@ export function ManagerReportsDrivePanel() {
           ? { startDate: effectiveWeek.start_date, endDate: effectiveWeek.end_date }
           : {}),
       });
-      setNotice(`Excel descargado localmente: ${filename}`);
+      setNotice(`Excel listo para guardar: ${filename}`);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'No se pudo descargar el Excel.'
