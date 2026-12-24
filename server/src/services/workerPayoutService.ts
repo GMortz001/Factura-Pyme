@@ -575,7 +575,7 @@ export async function getShiftTipDistribution(
   return {
     id: row.id,
     shift_id: row.shift_id,
-    total_tips_cop: row.total_tips_cop,
+    total_tips_cop: row.current_total_tips_cop,
     pending_tips_cop: Math.max(0, row.current_total_tips_cop - row.distributed_total_cop),
     workers_count: row.workers_count,
     share_per_worker_cop: row.share_per_worker_cop,

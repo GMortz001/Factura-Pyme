@@ -312,6 +312,7 @@ interface ShiftCloseReconciliationPanelProps {
     countedCashCop: number;
     closingBaseBillsCop: number;
     closingBaseCoinsCop: number;
+    externalCashReplenishmentCop: number;
     notes?: string;
   }) => Promise<void>;
 }
@@ -337,23 +338,33 @@ export function ShiftCloseReconciliationPanel({
   const defaultLeaveCoins =
     openingBillsCop + openingCoinsCop <= safeExpected ? openingCoinsCop : 0;
 
-  const [countedCashText, setCountedCashText] = useState(
-    safeExpected > 0 ? String(safeExpected) : '0'
-  );
+  const [countedCashText, setCountedCashText] = useState('');
   const [closingBillsText, setClosingBillsText] = useState(
     defaultLeaveBills > 0 ? String(defaultLeaveBills) : ''
   );
   const [closingCoinsText, setClosingCoinsText] = useState(
     defaultLeaveCoins > 0 ? String(defaultLeaveCoins) : ''
   );
+  const [externalCashText, setExternalCashText] = useState('');
   const [notes, setNotes] = useState('');
+  const [countedCashEdited, setCountedCashEdited] = useState(false);
 
-  const countedCashCop = parseCopDigits(countedCashText);
+  const externalCashReplenishmentCop = parseCopDigits(externalCashText);
+  const effectiveExpectedCashCop = safeExpected + externalCashReplenishmentCop;
+  const openingBaseCop = openingBillsCop + openingCoinsCop;
+  const initialBaseDifferenceCop = Math.max(0, openingBaseCop - safeExpected);
+  const coveredBaseDifferenceCop = Math.min(
+    initialBaseDifferenceCop,
+    externalCashReplenishmentCop
+  );
+  const countedCashCop = parseCopDigits(
+    countedCashEdited ? countedCashText : String(effectiveExpectedCashCop)
+  );
   const closingBaseBillsCop = parseCopDigits(closingBillsText);
   const closingBaseCoinsCop = parseCopDigits(closingCoinsText);
   const closingBaseCop = closingBaseBillsCop + closingBaseCoinsCop;
 
-  const closingVarianceCop = countedCashCop - expectedCashInDrawerCop;
+  const closingVarianceCop = countedCashCop - effectiveExpectedCashCop;
   const baseExceedsCounted = closingBaseCop > countedCashCop;
   const cashToWithdrawCop = Math.max(0, countedCashCop - closingBaseCop);
   const pendingTipsCop = tipDistribution
@@ -377,8 +388,8 @@ export function ShiftCloseReconciliationPanel({
             </p>
           ) : (
             <p className="text-xs font-medium text-[#6B7280]">
-              Registra el efectivo físico contado en cajón y la base (billetes y monedas)
-              que queda para el siguiente turno.
+              Registra el efectivo físico después de cualquier reposición externa y la
+              base (billetes y monedas) que queda para el siguiente turno.
             </p>
           )}
         </div>
@@ -400,7 +411,11 @@ export function ShiftCloseReconciliationPanel({
             </span>
             <span className="block font-medium text-[#6B7280] tabular-nums">
               {tipDistribution
-                ? `Repartidas: ${formatCop(tipDistribution.distributed_total_cop)} · Pendientes: ${formatCop(pendingTipsCop)}`
+                ? `Repartidas: ${formatCop(tipDistribution.distributed_total_cop)}${
+                    pendingTipsCop > 0
+                      ? ` · Propina pendiente nueva: +${formatCop(pendingTipsCop)}`
+                      : ''
+                  }`
                 : 'Aún pendientes de repartir antes o después de cerrar el turno.'}
             </span>
           </div>
@@ -422,7 +437,7 @@ export function ShiftCloseReconciliationPanel({
                   : tipWorkersCount === null
                     ? 'Verificando trabajadores...'
                     : tipDistribution
-                      ? 'Reaplicar excedente'
+                      ? 'Repartir propina pendiente'
                       : 'Repartir propinas en partes iguales'}
             </button>
           )}
@@ -435,15 +450,28 @@ export function ShiftCloseReconciliationPanel({
             Efectivo esperado en cajón
           </span>
           <span className="mt-1 block text-xl font-extrabold text-[#111827] tabular-nums">
-            {formatCop(expectedCashInDrawerCop)}
+            {formatCop(effectiveExpectedCashCop)}
           </span>
           <button
             type="button"
-            onClick={() => setCountedCashText(String(safeExpected))}
+            onClick={() => {
+              setCountedCashEdited(false);
+            }}
             className="mt-1.5 rounded-lg border border-[#E5E7EB] bg-[#F3F4F6] px-2.5 py-1 text-[11px] font-bold text-[#111827] hover:bg-[#E5E7EB]"
           >
             Usar valor esperado
           </button>
+          {initialBaseDifferenceCop > 0 && (
+            <p className="mt-2 rounded-lg border border-[#D97706]/30 bg-[#FEF6E7] px-2.5 py-2 text-[11px] font-semibold text-[#A85605]">
+              {externalCashReplenishmentCop > 0
+                ? `Diferencia cubierta con menuda externa: ${formatCop(coveredBaseDifferenceCop)}${
+                    coveredBaseDifferenceCop < initialBaseDifferenceCop
+                      ? ` · Restan ${formatCop(initialBaseDifferenceCop - coveredBaseDifferenceCop)}`
+                      : ''
+                  }`
+                : `Efectivo esperado inferior a la base inicial por ${formatCop(initialBaseDifferenceCop)}. Registra la reposición externa si aplica.`}
+            </p>
+          )}
         </div>
 
         <div className="space-y-1">
@@ -453,8 +481,13 @@ export function ShiftCloseReconciliationPanel({
           <input
             type="text"
             inputMode="numeric"
-            value={formatCopInput(countedCashText)}
-            onChange={(e) => setCountedCashText(e.target.value.replace(/[^\d]/g, ''))}
+            value={formatCopInput(
+              countedCashEdited ? countedCashText : String(effectiveExpectedCashCop)
+            )}
+            onChange={(e) => {
+              setCountedCashEdited(true);
+              setCountedCashText(e.target.value.replace(/[^\d]/g, ''));
+            }}
             placeholder="0"
             className="min-h-12 w-full rounded-xl border border-[#E5E7EB] bg-[#F3F4F6] px-3.5 text-base font-extrabold text-[#111827] tabular-nums focus:border-[#111827] focus:bg-white focus:outline-none"
           />
@@ -559,6 +592,24 @@ export function ShiftCloseReconciliationPanel({
         )}
       </div>
 
+      <div className="space-y-1 rounded-2xl border border-[#E5E7EB] bg-white p-3.5">
+        <label className="block text-xs font-bold uppercase text-[#6B7280]">
+          Reposición / Menuda externa (COP, opcional)
+        </label>
+        <input
+          type="text"
+          inputMode="numeric"
+          value={formatCopInput(externalCashText)}
+          onChange={(e) => setExternalCashText(e.target.value.replace(/[^\d]/g, ''))}
+          placeholder="0"
+          className="min-h-11 w-full rounded-xl border border-[#E5E7EB] bg-[#F3F4F6] px-3.5 text-base font-bold text-[#111827] tabular-nums focus:border-[#111827] focus:bg-white focus:outline-none"
+        />
+        <p className="text-[11px] font-medium text-[#6B7280]">
+          Se suma al efectivo esperado, se registra por separado y no incrementa las ventas.
+          Cuenta el efectivo físico después de agregarla.
+        </p>
+      </div>
+
       <input
         type="text"
         value={notes}
@@ -585,6 +636,7 @@ export function ShiftCloseReconciliationPanel({
               countedCashCop,
               closingBaseBillsCop,
               closingBaseCoinsCop,
+              externalCashReplenishmentCop,
               notes: notes.trim() || undefined,
             })
           }

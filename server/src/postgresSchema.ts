@@ -43,4 +43,8 @@ export async function applyPostgresSchema(db: PosDatabase): Promise<void> {
   }
   const sql = getPostgresSchemaSql();
   await db.exec(sql);
+  await db.run(
+    `ALTER TABLE cashier_shifts
+     ADD COLUMN IF NOT EXISTS external_cash_replenishment_cop BIGINT NOT NULL DEFAULT 0`
+  );
 }

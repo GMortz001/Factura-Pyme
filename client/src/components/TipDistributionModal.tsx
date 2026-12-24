@@ -16,6 +16,7 @@ interface TipDistributionModalProps {
   shiftId: number;
   businessDate: string;
   totalTipsCop: number;
+  isLateDistribution?: boolean;
   existingPayouts: readonly WorkerPayoutRecord[];
   onDistributed: (result: DistributeTipsResponse) => void;
   onClose: () => void;
@@ -33,6 +34,7 @@ export function TipDistributionModal({
   shiftId,
   businessDate,
   totalTipsCop,
+  isLateDistribution = false,
   existingPayouts,
   onDistributed,
   onClose,
@@ -126,7 +128,9 @@ export function TipDistributionModal({
               Cierre de Propina · Jornada {businessDate}
             </p>
             <h3 className="text-lg font-extrabold text-[#111827]">
-              Repartir propinas en partes iguales
+              {isLateDistribution
+                ? 'Repartir propina pendiente'
+                : 'Repartir propinas en partes iguales'}
             </h3>
           </div>
           <button
@@ -145,7 +149,7 @@ export function TipDistributionModal({
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
             <div className="rounded-2xl border border-[#E5E7EB] bg-[#F3F4F6] p-3">
               <span className="block text-[11px] font-bold uppercase text-[#6B7280]">
-                Excedente pendiente
+                {isLateDistribution ? 'Propina pendiente nueva' : 'Propina pendiente'}
               </span>
               <span className="mt-0.5 block text-lg font-extrabold text-[#111827] tabular-nums">
                 {formatCop(totalTipsCop)}
@@ -285,7 +289,9 @@ export function TipDistributionModal({
             >
               {submitting
                 ? 'Repartiendo...'
-                : `Confirmar reparto (${formatCop(sharePerWorkerCop)} c/u)`}
+                : isLateDistribution
+                  ? `Repartir propina pendiente (${formatCop(sharePerWorkerCop)} c/u)`
+                  : `Confirmar reparto (${formatCop(sharePerWorkerCop)} c/u)`}
             </button>
           </div>
         </div>

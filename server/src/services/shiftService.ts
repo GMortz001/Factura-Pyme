@@ -25,6 +25,7 @@ const SHIFT_COLUMNS_SQL = `
   closing_base_coins_cop,
   closing_base_cop,
   counted_cash_cop,
+  external_cash_replenishment_cop,
   closing_variance_cop
 `;
 
@@ -56,6 +57,7 @@ export interface CashierShiftDto {
   closing_base_coins_cop: number;
   closing_base_cop: number;
   counted_cash_cop: number | null;
+  external_cash_replenishment_cop: number;
   closing_variance_cop: number | null;
 }
 
@@ -86,6 +88,7 @@ export interface CloseShiftInput {
   counted_cash_cop?: unknown;
   closing_base_bills_cop?: unknown;
   closing_base_coins_cop?: unknown;
+  external_cash_replenishment_cop?: unknown;
 }
 
 export function mapShiftRowToDto(row: CashierShiftRow): CashierShiftDto {
@@ -111,6 +114,7 @@ export function mapShiftRowToDto(row: CashierShiftRow): CashierShiftDto {
     closing_base_coins_cop: closingCoins,
     closing_base_cop: row.closing_base_cop ?? closingBills + closingCoins,
     counted_cash_cop: row.counted_cash_cop ?? null,
+    external_cash_replenishment_cop: row.external_cash_replenishment_cop ?? 0,
     closing_variance_cop: row.closing_variance_cop ?? null,
   };
 }
@@ -537,10 +541,28 @@ export async function closeActiveShift(
     throw new AppError(400, 'INVALID_CLOSING_NOTES', 'Las notas de cierre deben ser texto.');
   }
 
+  const externalCashReplenishmentCop =
+    normalized.external_cash_replenishment_cop === undefined ||
+    normalized.external_cash_replenishment_cop === null
+      ? 0
+      : parseNonNegativeCopInt(
+          normalized.external_cash_replenishment_cop,
+          'INVALID_EXTERNAL_CASH_REPLENISHMENT',
+          'La reposición / menuda externa'
+        );
+
   const cleanNotes =
     typeof normalized.notes === 'string' && normalized.notes.trim().length > 0
-      ? normalized.notes.trim().slice(0, 300)
+      ? normalized.notes.trim()
       : null;
+  const externalCashNote =
+    externalCashReplenishmentCop > 0
+      ? `Reposición / Menuda externa: $${externalCashReplenishmentCop.toLocaleString('es-CO')} COP`
+      : null;
+  const closingNotes = [externalCashNote, cleanNotes]
+    .filter((note): note is string => note !== null)
+    .join(' · ')
+    .slice(0, 300);
 
   let closingBaseBillsCop = 0;
   if (
@@ -622,7 +644,7 @@ export async function closeActiveShift(
     const countedCashCop =
       explicitCountedCashCop !== null
         ? explicitCountedCashCop
-        : Math.max(0, expectedCashCop);
+        : Math.max(0, expectedCashCop + externalCashReplenishmentCop);
 
     if (explicitCountedCashCop === null && closingBaseCop > countedCashCop) {
       throw new AppError(
@@ -632,7 +654,8 @@ export async function closeActiveShift(
       );
     }
 
-    const closingVarianceCop = countedCashCop - expectedCashCop;
+    const closingVarianceCop =
+      countedCashCop - expectedCashCop - externalCashReplenishmentCop;
 
     const nowIso = new Date().toISOString();
     await tx.run(
@@ -644,15 +667,17 @@ export async function closeActiveShift(
            closing_base_coins_cop = ?,
            closing_base_cop = ?,
            counted_cash_cop = ?,
+           external_cash_replenishment_cop = ?,
            closing_variance_cop = ?
        WHERE id = ?`,
       [
         nowIso,
-        cleanNotes,
+        closingNotes || null,
         closingBaseBillsCop,
         closingBaseCoinsCop,
         closingBaseCop,
         countedCashCop,
+        externalCashReplenishmentCop,
         closingVarianceCop,
         active.id,
       ]
@@ -721,7 +746,7 @@ export async function buildShiftSummary(
     db,
     row.id,
     baseDto.opening_base_cop
-  );
+  ) + baseDto.external_cash_replenishment_cop;
 
   return {
     ...baseDto,

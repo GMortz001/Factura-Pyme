@@ -68,6 +68,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
     shiftId: number;
     businessDate: string;
     totalTipsCop: number;
+    isLateDistribution: boolean;
     existingPayouts: WorkerPayoutRecord[];
   } | null>(null);
   const [loadingTipDistribution, setLoadingTipDistribution] = useState(false);
@@ -76,6 +77,9 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
   const [registeredTipWorkerCount, setRegisteredTipWorkerCount] = useState<number | null>(
     null
   );
+  const [pendingTipsCop, setPendingTipsCop] = useState<number | null>(null);
+  const [hasPriorTipDistribution, setHasPriorTipDistribution] = useState(false);
+  const [tipStatusError, setTipStatusError] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -92,6 +96,41 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
         err instanceof Error
           ? err.message
           : 'No se pudo verificar cuántos trabajadores están registrados.'
+      );
+    }
+  }, []);
+
+  const refreshTipStatus = useCallback(async () => {
+    try {
+      const report = await api.getDailyReport();
+      const shift = report.active_shift ?? report.shift;
+      if (!shift) {
+        setPendingTipsCop(0);
+        setHasPriorTipDistribution(false);
+        setTipStatusError(null);
+        return;
+      }
+
+      const shiftReport =
+        report.shift?.id === shift.id
+          ? report
+          : await api.getDailyReport({ shiftId: shift.id });
+      setPendingTipsCop(
+        Math.max(
+          0,
+          shiftReport.tip_distribution?.pending_tips_cop ??
+            shiftReport.total_service_tips_cop ??
+            0
+        )
+      );
+      setHasPriorTipDistribution(Boolean(shiftReport.tip_distribution));
+      setTipStatusError(null);
+    } catch (err) {
+      setPendingTipsCop(null);
+      setTipStatusError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo actualizar el estado de las propinas.'
       );
     }
   }, []);
@@ -134,6 +173,10 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
       () => void refreshTipWorkerCount(),
       0
     );
+    const initialTipStatusRefreshId = window.setTimeout(
+      () => void refreshTipStatus(),
+      0
+    );
     let active = true;
     api
       .getTables()
@@ -169,6 +212,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
     const tipPoll = setInterval(() => {
       if (document.visibilityState === 'visible') {
         void refreshTipWorkerCount();
+        void refreshTipStatus();
       }
     }, 15000);
     const clock = setInterval(() => {
@@ -183,12 +227,14 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
           void loadSelectedSession(selectedSessionId);
         }
         void refreshTipWorkerCount();
+        void refreshTipStatus();
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       active = false;
       window.clearTimeout(initialTipRefreshId);
+      window.clearTimeout(initialTipStatusRefreshId);
       clearInterval(poll);
       clearInterval(tipPoll);
       clearInterval(clock);
@@ -199,6 +245,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
     loadSelectedSession,
     onConnectionChange,
     refreshTipWorkerCount,
+    refreshTipStatus,
     selectedSessionId,
   ]);
 
@@ -251,6 +298,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
       current?.sessionId === receipt.session.id ? null : current
     );
     void loadOpenTables();
+    void refreshTipStatus();
   }
 
   async function handleOpenTipDistribution(): Promise<void> {
@@ -270,6 +318,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
         currentReport.shift?.id === shift.id
           ? currentReport
           : await api.getDailyReport({ shiftId: shift.id });
+      setHasPriorTipDistribution(Boolean(report.tip_distribution));
       if (report.tip_distribution) {
         if ((report.tip_distribution.pending_tips_cop ?? 0) <= 0) {
           setTipNotice('No hay propinas nuevas pendientes de repartir.');
@@ -285,6 +334,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
         setTipNotice('Esta jornada todavía no tiene propinas para repartir.');
         return;
       }
+      setPendingTipsCop(pendingTipsCop);
 
       const payouts = await api.getWorkerPayouts({ shiftId: shift.id });
       const workerCount = countRegisteredWorkers(payouts.payouts);
@@ -299,6 +349,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
         shiftId: shift.id,
         businessDate: shift.business_date,
         totalTipsCop: pendingTipsCop,
+        isLateDistribution: report.tip_distribution !== null,
         existingPayouts: payouts.payouts,
       });
     } catch (err) {
@@ -388,7 +439,9 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
               disabled={
                 loadingTipDistribution ||
                 registeredTipWorkerCount === null ||
-                registeredTipWorkerCount === 0
+                registeredTipWorkerCount === 0 ||
+                pendingTipsCop === null ||
+                pendingTipsCop <= 0
               }
               title={
                 registeredTipWorkerCount === 0
@@ -405,7 +458,13 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
                     ? 'Verificando trabajadores...'
                     : registeredTipWorkerCount === 0
                       ? 'Sin trabajadores registrados'
-                      : 'Repartir propinas'}
+                      : pendingTipsCop === null
+                        ? 'Verificando propinas...'
+                        : pendingTipsCop <= 0
+                          ? 'Sin propinas pendientes'
+                          : hasPriorTipDistribution
+                            ? 'Repartir propina pendiente'
+                            : 'Repartir propinas'}
               </span>
             </button>
             <button
@@ -423,6 +482,20 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
       {tipNotice && (
         <div className="rounded-xl border border-[#1B7A56]/25 bg-[#ECF8F2] p-3.5 text-sm font-semibold text-[#1B7A56]">
           {tipNotice}
+        </div>
+      )}
+
+      {pendingTipsCop !== null && pendingTipsCop > 0 && (
+        <div className="rounded-xl border border-[#D97706]/30 bg-[#FEF6E7] p-3.5 text-sm font-bold text-[#A85605]">
+          {hasPriorTipDistribution
+            ? `Propina pendiente nueva: +${formatCop(pendingTipsCop)}`
+            : `Propinas pendientes por repartir: ${formatCop(pendingTipsCop)}`}
+        </div>
+      )}
+
+      {tipStatusError && (
+        <div className="rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] p-3.5 text-sm font-semibold text-[#B91C1C]">
+          No se pudo actualizar el estado de las propinas: {tipStatusError}
         </div>
       )}
 
@@ -780,6 +853,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
           shiftId={tipDistribution.shiftId}
           businessDate={tipDistribution.businessDate}
           totalTipsCop={tipDistribution.totalTipsCop}
+          isLateDistribution={tipDistribution.isLateDistribution}
           existingPayouts={tipDistribution.existingPayouts}
           onDistributed={(result) => {
             setTipNotice(
@@ -787,6 +861,7 @@ export function CashierView({ onConnectionChange }: CashierViewProps) {
             );
             setTipDistribution(null);
             void refreshTipWorkerCount();
+            void refreshTipStatus();
           }}
           onClose={() => setTipDistribution(null)}
         />

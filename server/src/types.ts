@@ -129,6 +129,7 @@ export interface CashierShiftRow {
   closing_base_coins_cop: number;
   closing_base_cop: number;
   counted_cash_cop: number | null;
+  external_cash_replenishment_cop: number;
   closing_variance_cop: number | null;
 }
 
