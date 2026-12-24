@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
 import { useBackHandler } from '../hooks/useBackHandler';
 import type { OrderItemDetail, PaymentRecord } from '../types';
 import {
@@ -7,7 +6,6 @@ import {
   formatCop,
   formatPaymentMethodLabel,
 } from '../utils/format';
-import { printTicket } from '../utils/printTicket';
 import { IconReceipt, IconX } from './Icons';
 
 interface InvoicePreviewModalProps {
@@ -56,22 +54,29 @@ export function InvoicePreviewModal({
   onClose,
 }: InvoicePreviewModalProps) {
   const [tipMode, setTipMode] = useState<PreviewTipMode>('NONE');
-  const [printNotice, setPrintNotice] = useState<string | null>(() =>
-    Capacitor.isNativePlatform()
-      ? 'La impresión directa no está disponible en esta versión de la app. El ticket queda disponible en pantalla y el cobro no se afecta.'
-      : null
-  );
   const onPrintCompleteRef = useRef(onPrintComplete);
   const printStartedRef = useRef(false);
 
-  const nativePlatform = Capacitor.isNativePlatform();
-  const browserAutoPrint = autoPrint && !nativePlatform;
-
-  useBackHandler(!browserAutoPrint && !isConfirming, onClose);
+  useBackHandler(!autoPrint && !isConfirming, onClose);
 
   useEffect(() => {
     onPrintCompleteRef.current = onPrintComplete;
   }, [onPrintComplete]);
+
+  useEffect(() => {
+    if (!autoPrint || printStartedRef.current) return;
+    printStartedRef.current = true;
+
+    const printFrame = window.requestAnimationFrame(() => {
+      try {
+        window.print();
+      } finally {
+        onPrintCompleteRef.current?.();
+      }
+    });
+
+    return () => window.cancelAnimationFrame(printFrame);
+  }, [autoPrint]);
 
   const activeItems = useMemo(
     () => items.filter((item) => item.prep_status !== 'CANCELLED'),
@@ -115,67 +120,6 @@ export function InvoicePreviewModal({
   }).format(new Date(closedAt ?? openedAt));
 
   const formattedTicketCode = formatConsecutiveNumber(ticketNumber);
-  const ticketOrder = useMemo(
-    () => ({
-      sessionId,
-      ticketNumber,
-      tableLabel,
-      openedAt,
-      closedAt,
-      items: activeItems,
-      payments,
-      serviceTipCop,
-      totalCop: grandTotalCop,
-    }),
-    [
-      activeItems,
-      closedAt,
-      grandTotalCop,
-      openedAt,
-      payments,
-      sessionId,
-      tableLabel,
-      ticketNumber,
-      serviceTipCop,
-    ]
-  );
-
-  useEffect(() => {
-    if (!autoPrint || printStartedRef.current) return;
-    printStartedRef.current = true;
-    if (nativePlatform) return;
-
-    const printFrame = window.requestAnimationFrame(() => {
-      try {
-        printTicket(ticketOrder);
-        onPrintCompleteRef.current?.();
-      } catch (err) {
-        setPrintNotice(
-          err instanceof Error
-            ? `No se pudo abrir la impresión: ${err.message}`
-            : 'No se pudo abrir la impresión del ticket.'
-        );
-      }
-    });
-
-    return () => window.cancelAnimationFrame(printFrame);
-  }, [autoPrint, nativePlatform, ticketOrder]);
-
-  function handlePrintTicket(): void {
-    try {
-      if (!printTicket(ticketOrder)) {
-        setPrintNotice(
-          'La impresión directa no está disponible en esta versión de la app. El ticket queda disponible en pantalla y el cobro no se afecta.'
-        );
-      }
-    } catch (err) {
-      setPrintNotice(
-        err instanceof Error
-          ? `No se pudo abrir la impresión: ${err.message}`
-          : 'No se pudo abrir la impresión del ticket.'
-      );
-    }
-  }
 
   return (
     <div
@@ -183,7 +127,7 @@ export function InvoicePreviewModal({
         if (
           e.target === e.currentTarget &&
           !isConfirming &&
-          !browserAutoPrint
+          !autoPrint
         ) {
           onClose();
         }
@@ -202,7 +146,7 @@ export function InvoicePreviewModal({
           <button
             type="button"
             onClick={onClose}
-            disabled={isConfirming || browserAutoPrint}
+            disabled={isConfirming || autoPrint}
             aria-label="Cerrar vista de ticket"
             className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-[#E5E7EB] bg-[#F3F4F6] text-[#6B7280] hover:bg-[#E5E7EB] hover:text-[#111827] disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -212,7 +156,7 @@ export function InvoicePreviewModal({
 
         {/* Selector rápido de vista previa del servicio voluntario (solo en precuenta abierta) */}
         {!isPaid &&
-          !browserAutoPrint &&
+          !autoPrint &&
           !onConfirmPayment &&
           initialServiceTipCop === 0 && (
           <div className="no-print mb-4 space-y-1.5 rounded-xl border border-[#E5E7EB] bg-[#F3F4F6] p-3">
@@ -399,17 +343,9 @@ export function InvoicePreviewModal({
             {errorMessage}
           </div>
         )}
-        {printNotice && (
-          <div
-            role="status"
-            className="no-print mt-3 rounded-xl border border-[#D1D5DB] bg-[#F3F4F6] p-3 text-xs font-semibold text-[#4B5563]"
-          >
-            {printNotice}
-          </div>
-        )}
 
         {/* Botones inferiores enfocados en impresión térmica 80mm */}
-        {!browserAutoPrint && (
+        {!autoPrint && (
           <div className="no-print mt-4 flex justify-end gap-2">
             <button
               type="button"
@@ -433,16 +369,16 @@ export function InvoicePreviewModal({
                     : 'Confirmar pago e imprimir'}
                 </span>
               </button>
-            ) : !nativePlatform ? (
+            ) : (
               <button
                 type="button"
-                onClick={handlePrintTicket}
+                onClick={() => window.print()}
                 className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-[#C83E2B] px-5 text-sm font-bold text-white transition hover:bg-[#B03221]"
               >
                 <IconReceipt width={16} height={16} />
                 <span>Imprimir tirilla 80mm</span>
               </button>
-            ) : null}
+            )}
           </div>
         )}
       </div>

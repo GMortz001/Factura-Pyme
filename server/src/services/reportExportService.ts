@@ -740,16 +740,12 @@ async function buildDayExport(
     { value: 'Pagos a trabajadores en efectivo' },
     { value: report.cash_worker_payouts_cop, styleId: 'Currency' },
   ]);
-  const externalCashRow = pushRow(summaryRows, [
-    { value: 'Reposición / menuda externa' },
-    { value: report.external_cash_replenishment_cop, styleId: 'Currency' },
-  ]);
   const expectedCashRow = pushRow(summaryRows, [
     { value: 'EFECTIVO ESPERADO EN CAJÓN', styleId: 'TotalLabel' },
     {
       value: report.expected_cash_in_drawer_cop,
       type: 'Number',
-      formula: `=R${totalOpeningBaseRow}C2+R${cashSalesRow}C2-R${cashExpensesRow}C2-R${cashPayoutsRow}C2+R${externalCashRow}C2`,
+      formula: `=R${totalOpeningBaseRow}C2+R${cashSalesRow}C2-R${cashExpensesRow}C2-R${cashPayoutsRow}C2`,
       styleId: 'TotalCurrency',
     },
   ]);
@@ -1208,7 +1204,6 @@ interface DayAccumulator {
   hasCountedCash: boolean;
   inheritedOpeningBaseCop: number;
   openingBaseCop: number;
-  externalCashReplenishmentCop: number;
   countedCashCop: number;
   sessionsCount: number;
   byGroup: Record<UnifiedPaymentGroup, number>;
@@ -1230,7 +1225,6 @@ function getOrCreateDayAcc(map: Map<string, DayAccumulator>, date: string): DayA
       hasCountedCash: false,
       inheritedOpeningBaseCop: 0,
       openingBaseCop: 0,
-      externalCashReplenishmentCop: 0,
       countedCashCop: 0,
       sessionsCount: 0,
       byGroup: {
@@ -1273,7 +1267,7 @@ async function buildRangeExport(
             opening_bills_cop, opening_coins_cop, inherited_opening_base_cop,
             opening_base_confirmed, opening_variance_cop, opening_variance_note,
             closing_base_bills_cop, closing_base_coins_cop, closing_base_cop,
-            counted_cash_cop, external_cash_replenishment_cop, closing_variance_cop
+            counted_cash_cop, closing_variance_cop
      FROM cashier_shifts
      WHERE business_date >= ? AND business_date <= ?
      ORDER BY business_date ASC, id ASC`,
@@ -1288,8 +1282,6 @@ async function buildRangeExport(
     acc.shiftIds.add(sh.id);
     acc.inheritedOpeningBaseCop += sh.inherited_opening_base_cop ?? 0;
     acc.openingBaseCop += (sh.opening_bills_cop ?? 0) + (sh.opening_coins_cop ?? 0);
-    acc.externalCashReplenishmentCop +=
-      sh.external_cash_replenishment_cop ?? 0;
     if (sh.status === 'OPEN') {
       openShiftsInRange += 1;
       acc.hasOpenShift = true;
@@ -1457,12 +1449,11 @@ async function buildRangeExport(
     { value: 'Propinas', styleId: 'Header' }, // C10
     { value: 'Gastos Efectivo', styleId: 'Header' }, // C11
     { value: 'Personal Efectivo', styleId: 'Header' }, // C12
-    { value: 'Menuda Externa', styleId: 'Header' }, // C13
-    { value: 'Salidas Digitales', styleId: 'Header' }, // C14
-    { value: 'Efectivo Esperado', styleId: 'Header' }, // C15 = C4 + C6 - C11 - C12 + C13
-    { value: 'Efectivo Contado', styleId: 'Header' }, // C16
-    { value: 'Dif. Cierre', styleId: 'Header' }, // C17 = IF(ISNUMBER(C16), C16 - C15, 0)
-    { value: 'Neto Día', styleId: 'Header' }, // C18 = C9 - C11 - C12 - C14
+    { value: 'Salidas Digitales', styleId: 'Header' }, // C13
+    { value: 'Efectivo Esperado', styleId: 'Header' }, // C14 = C4 + C6 - C11 - C12
+    { value: 'Efectivo Contado', styleId: 'Header' }, // C15
+    { value: 'Dif. Cierre', styleId: 'Header' }, // C16 = IF(ISNUMBER(C15), C15 - C14, 0)
+    { value: 'Neto Día', styleId: 'Header' }, // C17 = C9 - C11 - C12 - C13
   ]);
 
   let totSessions = 0;
@@ -1476,7 +1467,6 @@ async function buildRangeExport(
   let totTips = 0;
   let totCashExp = 0;
   let totCashPay = 0;
-  let totExternalCash = 0;
   let totDigOut = 0;
   let totExpectedCash = 0;
   let totCountedCash = 0;
@@ -1492,8 +1482,7 @@ async function buildRangeExport(
       d.openingBaseCop +
       d.byGroup.EFECTIVO -
       d.cashExpensesCop -
-      d.cashWorkerPayoutsCop +
-      d.externalCashReplenishmentCop;
+      d.cashWorkerPayoutsCop;
     const hasCounted = d.hasCountedCash && !d.hasOpenShift;
     const closingVar = hasCounted ? d.countedCashCop - expectedCash : 0;
     const netDay =
@@ -1513,7 +1502,6 @@ async function buildRangeExport(
     totTips += d.totalTipsCop;
     totCashExp += d.cashExpensesCop;
     totCashPay += d.cashWorkerPayoutsCop;
-    totExternalCash += d.externalCashReplenishmentCop;
     totDigOut += digitalOutflows;
     totExpectedCash += expectedCash;
     if (hasCounted) totCountedCash += d.countedCashCop;
@@ -1543,12 +1531,11 @@ async function buildRangeExport(
       { value: d.totalTipsCop, styleId: 'Currency' },
       { value: d.cashExpensesCop, styleId: 'Currency' },
       { value: d.cashWorkerPayoutsCop, styleId: 'Currency' },
-      { value: d.externalCashReplenishmentCop, styleId: 'Currency' },
       { value: digitalOutflows, styleId: 'Currency' },
       {
         value: expectedCash,
         type: 'Number',
-        formula: '=RC[-11]+RC[-9]-RC[-4]-RC[-3]+RC[-2]',
+        formula: '=RC[-10]+RC[-8]-RC[-3]-RC[-2]',
         styleId: 'Currency',
       },
       hasCounted
@@ -1563,7 +1550,7 @@ async function buildRangeExport(
       {
         value: netDay,
         type: 'Number',
-        formula: '=RC[-9]-RC[-7]-RC[-6]-RC[-4]',
+        formula: '=RC[-8]-RC[-6]-RC[-5]-RC[-4]',
         styleId: 'Currency',
       },
     ]);
@@ -1592,7 +1579,6 @@ async function buildRangeExport(
     { value: totTips, type: 'Number', ...daySumFormula, styleId: 'TotalCurrency' },
     { value: totCashExp, type: 'Number', ...daySumFormula, styleId: 'TotalCurrency' },
     { value: totCashPay, type: 'Number', ...daySumFormula, styleId: 'TotalCurrency' },
-    { value: totExternalCash, type: 'Number', ...daySumFormula, styleId: 'TotalCurrency' },
     { value: totDigOut, type: 'Number', ...daySumFormula, styleId: 'TotalCurrency' },
     { value: totExpectedCash, type: 'Number', ...daySumFormula, styleId: 'TotalCurrency' },
     { value: totCountedCash, type: 'Number', ...daySumFormula, styleId: 'TotalCurrency' },

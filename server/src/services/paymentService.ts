@@ -582,7 +582,6 @@ export interface DailyReportDto {
   closing_base_coins_cop: number;
   closing_base_cop: number;
   counted_cash_cop: number | null;
-  external_cash_replenishment_cop: number;
   closing_variance_cop: number | null;
   total_collected_cop: number;
   total_service_tips_cop: number;
@@ -677,7 +676,6 @@ export async function getDailySalesReport(
     | undefined;
   let openingBillsCop = 0;
   let openingCoinsCop = 0;
-  let externalCashReplenishmentCop = 0;
   let methodRows: Array<{
     method: PaymentMethod;
     total_cop: number;
@@ -690,8 +688,6 @@ export async function getDailySalesReport(
     targetDate = targetShift.business_date;
     openingBillsCop = targetShift.opening_bills_cop ?? 0;
     openingCoinsCop = targetShift.opening_coins_cop ?? 0;
-    externalCashReplenishmentCop =
-      targetShift.external_cash_replenishment_cop ?? 0;
 
     sessionsRow = await db.get<{ attended_count: number; total_tips_cop: number }>(
       `SELECT
@@ -750,23 +746,16 @@ export async function getDailySalesReport(
     const resolved = resolveBogotaDayBounds(dateQuery);
     targetDate = resolved.targetDate;
 
-    const baseSumRow = await db.get<{
-      bills_cop: number;
-      coins_cop: number;
-      external_cash_replenishment_cop: number;
-    }>(
+    const baseSumRow = await db.get<{ bills_cop: number; coins_cop: number }>(
       `SELECT
          COALESCE(SUM(opening_bills_cop), 0) AS bills_cop,
-         COALESCE(SUM(opening_coins_cop), 0) AS coins_cop,
-         COALESCE(SUM(external_cash_replenishment_cop), 0) AS external_cash_replenishment_cop
+         COALESCE(SUM(opening_coins_cop), 0) AS coins_cop
        FROM cashier_shifts
        WHERE business_date = ?`,
       [targetDate]
     );
     openingBillsCop = baseSumRow?.bills_cop ?? 0;
     openingCoinsCop = baseSumRow?.coins_cop ?? 0;
-    externalCashReplenishmentCop =
-      baseSumRow?.external_cash_replenishment_cop ?? 0;
 
     sessionsRow = await db.get<{ attended_count: number; total_tips_cop: number }>(
       `SELECT
@@ -910,11 +899,7 @@ export async function getDailySalesReport(
   const cashWorkerPayoutsCop = workerPayoutsRow?.cash_worker_payouts_cop ?? 0;
   const netCashSalesCop = byMethod.EFECTIVO - cashExpensesCop - cashWorkerPayoutsCop;
   const expectedCashInDrawerCop =
-    openingBaseCop +
-    byMethod.EFECTIVO -
-    cashExpensesCop -
-    cashWorkerPayoutsCop +
-    externalCashReplenishmentCop;
+    openingBaseCop + byMethod.EFECTIVO - cashExpensesCop - cashWorkerPayoutsCop;
 
   const targetShiftDto = targetShift ? mapShiftRowToDto(targetShift) : null;
   const activeShiftDto = activeShift ? mapShiftRowToDto(activeShift) : null;
@@ -940,7 +925,6 @@ export async function getDailySalesReport(
     closing_base_coins_cop: targetShiftDto?.closing_base_coins_cop ?? 0,
     closing_base_cop: targetShiftDto?.closing_base_cop ?? 0,
     counted_cash_cop: targetShiftDto?.counted_cash_cop ?? null,
-    external_cash_replenishment_cop: externalCashReplenishmentCop,
     closing_variance_cop: targetShiftDto?.closing_variance_cop ?? null,
     total_collected_cop: totalCollectedCop,
     total_service_tips_cop: sessionsRow?.total_tips_cop ?? 0,

@@ -599,7 +599,6 @@ export const api = {
           countedCashCop?: number;
           closingBaseBillsCop?: number;
           closingBaseCoinsCop?: number;
-          externalCashReplenishmentCop?: number;
         }
   ): Promise<{ shift: ShiftSummary }> {
     const payload =
@@ -619,12 +618,6 @@ export const api = {
               : {}),
             ...(params?.closingBaseCoinsCop !== undefined
               ? { closing_base_coins_cop: params.closingBaseCoinsCop }
-              : {}),
-            ...(params?.externalCashReplenishmentCop !== undefined
-              ? {
-                  external_cash_replenishment_cop:
-                    params.externalCashReplenishmentCop,
-                }
               : {}),
           };
 

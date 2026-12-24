@@ -187,7 +187,6 @@ export function DailyReportPanel() {
     countedCashCop: number;
     closingBaseBillsCop: number;
     closingBaseCoinsCop: number;
-    externalCashReplenishmentCop: number;
     notes?: string;
   }): Promise<void> {
     if (shiftBusy) return;
@@ -199,7 +198,6 @@ export function DailyReportPanel() {
         countedCashCop: payload.countedCashCop,
         closingBaseBillsCop: payload.closingBaseBillsCop,
         closingBaseCoinsCop: payload.closingBaseCoinsCop,
-        externalCashReplenishmentCop: payload.externalCashReplenishmentCop,
         notes: payload.notes,
       });
       setShowCloseForm(false);
@@ -1104,10 +1102,6 @@ export function DailyReportPanel() {
                       </strong>
                       {' · '}Base dejada:{' '}
                       <strong>{formatCop(viewingShift.closing_base_cop ?? 0)}</strong>
-                      {' · '}Menuda externa:{' '}
-                      <strong>
-                        {formatCop(viewingShift.external_cash_replenishment_cop ?? 0)}
-                      </strong>
                     </span>
                   )}
                 </div>
@@ -1374,7 +1368,6 @@ export function DailyReportPanel() {
               ? report.tip_distribution.pending_tips_cop
               : report?.total_service_tips_cop ?? 0
           }
-          isLateDistribution={Boolean(report?.tip_distribution)}
           existingPayouts={shiftPayoutsForTips}
           onDistributed={(res) => {
             setStatusNotice(

@@ -63,7 +63,6 @@ export const MIGRATION_TABLES: readonly TableMigrationSpec[] = [
       'closing_base_coins_cop',
       'closing_base_cop',
       'counted_cash_cop',
-      'external_cash_replenishment_cop',
       'closing_variance_cop',
     ],
     conflictTarget: 'id',

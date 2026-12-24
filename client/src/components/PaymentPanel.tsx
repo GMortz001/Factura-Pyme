@@ -768,10 +768,7 @@ export function PaymentPanel({
               : undefined
           }
           onClose={() => {
-            if (!submitting) {
-              setTicketPreviewOpen(false);
-              if (paymentReceipt) onPaymentCompleted(paymentReceipt);
-            }
+            if (!submitting && !paymentReceipt) setTicketPreviewOpen(false);
           }}
         />
       )}

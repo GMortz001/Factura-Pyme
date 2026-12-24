@@ -98,7 +98,6 @@ export function applySchema(db: SqliteDatabase): void {
       closing_base_coins_cop INTEGER NOT NULL DEFAULT 0 CHECK (closing_base_coins_cop >= 0),
       closing_base_cop INTEGER NOT NULL DEFAULT 0 CHECK (closing_base_cop >= 0),
       counted_cash_cop INTEGER CHECK (counted_cash_cop IS NULL OR counted_cash_cop >= 0),
-      external_cash_replenishment_cop INTEGER NOT NULL DEFAULT 0 CHECK (external_cash_replenishment_cop >= 0),
       closing_variance_cop INTEGER
     );
 
@@ -568,11 +567,6 @@ export function applySchema(db: SqliteDatabase): void {
   }
   if (!hasShiftCol('closing_variance_cop')) {
     db.exec(`ALTER TABLE cashier_shifts ADD COLUMN closing_variance_cop INTEGER`);
-  }
-  if (!hasShiftCol('external_cash_replenishment_cop')) {
-    db.exec(
-      `ALTER TABLE cashier_shifts ADD COLUMN external_cash_replenishment_cop INTEGER NOT NULL DEFAULT 0`
-    );
   }
 
   const paymentColumns = db.pragma('table_info(payments)') as Array<{ name: string }>;

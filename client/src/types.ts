@@ -502,7 +502,6 @@ export interface CashierShift {
   closing_base_coins_cop?: number;
   closing_base_cop?: number;
   counted_cash_cop?: number | null;
-  external_cash_replenishment_cop?: number;
   closing_variance_cop?: number | null;
 }
 
@@ -518,7 +517,6 @@ export interface ShiftSummary extends CashierShift {
   closing_base_coins_cop: number;
   closing_base_cop: number;
   counted_cash_cop: number | null;
-  external_cash_replenishment_cop: number;
   closing_variance_cop: number | null;
   expected_cash_in_drawer_cop: number;
   attended_sessions_count: number;
@@ -665,7 +663,6 @@ export interface DailyReportResponse {
   closing_base_coins_cop?: number;
   closing_base_cop?: number;
   counted_cash_cop?: number | null;
-  external_cash_replenishment_cop?: number;
   closing_variance_cop?: number | null;
   total_collected_cop: number;
   total_service_tips_cop?: number;
